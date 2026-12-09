@@ -1,0 +1,108 @@
+# Automobilių skelbimų portalas – vietinė infrastruktūra
+#
+# Paleidimas:    docker compose up -d
+# Sustabdymas:   docker compose down
+# Pilnas valymas (ištrina duomenis, kitą kartą Mongo vėl užpildomas testiniais
+# duomenimis iš database/mongo/autoportalas.js):   docker compose down -v
+#
+# Tik vietiniam vystymui: autentifikacija išjungta, slaptažodžių nėra.
+
+services:
+
+  mongo:
+    image: mongo:7
+    container_name: autoportalas-mongo
+    restart: unless-stopped
+    ports:
+      - "${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo_data:/data/db
+      # Visi .js failai šiame aplanke paleidžiami PIRMĄ kartą startuojant su tuščia duomenų baze
+      - ./database/mongo/autoportalas.js:/docker-entrypoint-initdb.d/autoportalas.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    container_name: autoportalas-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: autoportalas-elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "${ELASTICSEARCH_PORT:-9200}:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+
+  # Analitika (neprivaloma). Jei nuspręsite naudoti ClickHouse, atkomentuokite
+  # šį bloką ir apačioje esantį volumes įrašą clickhouse_data.
+  #
+  # clickhouse:
+  #   image: clickhouse/clickhouse-server:24.8
+  #   container_name: autoportalas-clickhouse
+  #   restart: unless-stopped
+  #   ports:
+  #     - "8123:8123"   # HTTP
+  #     - "9000:9000"   # native
+  #   volumes:
+  #     - clickhouse_data:/var/lib/clickhouse
+  #   ulimits:
+  #     nofile:
+  #       soft: 262144
+  #       hard: 262144
+
+  # Backend (atkomentuokite, kai bus sukurtas backend/Dockerfile)
+  #
+  # backend:
+  #   build: ./backend
+  #   container_name: autoportalas-backend
+  #   restart: unless-stopped
+  #   ports:
+  #     - "${BACKEND_PORT:-3000}:3000"
+  #   environment:
+  #     - MONGO_URL=mongodb://mongo:27017/autoportalas
+  #     - REDIS_URL=redis://redis:6379
+  #     - ELASTICSEARCH_URL=http://elasticsearch:9200
+  #   depends_on:
+  #     mongo:
+  #       condition: service_healthy
+  #     redis:
+  #       condition: service_healthy
+  #     elasticsearch:
+  #       condition: service_healthy
+
+volumes:
+  mongo_data:
+  redis_data:
+  es_data:
+  # clickhouse_data:
