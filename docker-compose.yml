@@ -81,25 +81,23 @@ services:
   #       soft: 262144
   #       hard: 262144
 
-  # Backend (atkomentuokite, kai bus sukurtas backend/Dockerfile)
-  #
-  # backend:
-  #   build: ./backend
-  #   container_name: autoportalas-backend
-  #   restart: unless-stopped
-  #   ports:
-  #     - "${BACKEND_PORT:-3000}:3000"
-  #   environment:
-  #     - MONGO_URL=mongodb://mongo:27017/autoportalas
-  #     - REDIS_URL=redis://redis:6379
-  #     - ELASTICSEARCH_URL=http://elasticsearch:9200
-  #   depends_on:
-  #     mongo:
-  #       condition: service_healthy
-  #     redis:
-  #       condition: service_healthy
-  #     elasticsearch:
-  #       condition: service_healthy
+  backend:
+    build: ./backend
+    container_name: autoportalas-backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-3000}:3000"
+    environment:
+      - MONGO_URL=mongodb://mongo:27017/autoportalas
+      - REDIS_URL=redis://redis:6379
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
 
 volumes:
   mongo_data:
