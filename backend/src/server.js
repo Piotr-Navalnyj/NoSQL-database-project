@@ -75,6 +75,31 @@ async function recalculateSellerRating(sellerId) {
   return { ratingAvg, ratingCount };
 }
 
+async function expireOverdueListings() {
+  const now = new Date();
+  const overdue = await db.collection("listings")
+    .find({ status: "active", expiresAt: { $lte: now } }, { projection: { _id: 1, sellerId: 1 } })
+    .toArray();
+
+  if (!overdue.length) return 0;
+
+  const ids = overdue.map((d) => d._id);
+  await db.collection("listings").updateMany(
+    { _id: { $in: ids }, status: "active" },
+    { $set: { status: "expired", expiredAt: now, updatedAt: now } }
+  );
+
+  const updatedDocs = await db.collection("listings").find({ _id: { $in: ids } }).toArray();
+  for (const doc of updatedDocs) {
+    await syncListingToElastic(doc);
+  }
+
+  const sellerKeys = [...new Set(overdue.map((d) => d.sellerId?.toString()).filter(Boolean).map((id) => cacheKeys.seller(id)))];
+  await invalidateCache(["search:", "analytics:", ...sellerKeys]);
+
+  return overdue.length;
+}
+
 async function createSellerReview({ sellerId, authorId, rating, text, listingId = null }) {
   const validRating = parseValidRating(rating);
   if (!validRating) {
@@ -348,6 +373,8 @@ app.post("/api/auth/logout", async (req, res) => {
 
 app.get("/api/listings", async (req, res) => {
   try {
+    await expireOverdueListings();
+
     const {
       q, make, model, fuel, gearbox, bodyType, city,
       priceMin, priceMax, yearMin, yearMax, mileageMax,
@@ -469,6 +496,8 @@ app.get("/api/listings", async (req, res) => {
 });
 
 app.get("/api/users/me/listings", requireAuth, async (req, res) => {
+  await expireOverdueListings();
+
   const uid = req.currentUser._id;
   const uidStr = String(uid);
   const sellerFilter = ObjectId.isValid(uidStr)
