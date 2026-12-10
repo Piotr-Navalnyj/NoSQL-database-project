@@ -27,13 +27,21 @@ const LISTING_DAYS = 30;
 const MAX_RENEWALS = 5;
 const oid = (id) => new ObjectId(id);
 
+const VALID_REPORT_REASONS = new Set([
+  "scam",
+  "fake_photos",
+  "wrong_info",
+  "duplicate",
+  "prohibited",
+  "other"
+]);
+
 function hasCapability(user, cap) {
   if (!user) return false;
   if (Array.isArray(user.capabilities)) return user.capabilities.includes(cap);
   return user.role === cap;
 }
 
-// Sesijos nuskaitymas iš Redis (x-session-token arba x-user-id testavimui)
 async function attachUser(req, _res, next) {
   try {
     const token = req.headers["x-session-token"];
@@ -72,7 +80,6 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// Health check
 app.get("/api/health", async (_req, res) => {
   const mongoOk = await db.command({ ping: 1 }).then(() => true).catch(() => false);
   const redisOk = await redis.ping().then((r) => r === "PONG").catch(() => false);
@@ -80,7 +87,11 @@ app.get("/api/health", async (_req, res) => {
   res.json({ status: "ok", mongo: mongoOk, redis: redisOk, elasticsearch: esOk });
 });
 
-// ================= FR1 & FR9: Vartotojai ir sesijos =================
+app.get("/api/auth/me", requireAuth, (req, res) => {
+  const { passwordHash, ...safeUser } = req.currentUser;
+  res.json(safeUser);
+});
+
 app.get("/api/users", async (_req, res) => {
   const users = await db.collection("users").find({}, { projection: { passwordHash: 0 } }).toArray();
   res.json(users);
@@ -158,7 +169,6 @@ app.post("/api/auth/logout", async (req, res) => {
   res.json({ ok: true });
 });
 
-// ================= FR4: Paieška per Elasticsearch + filtrai (su Redis cache) =================
 app.get("/api/listings", async (req, res) => {
   try {
     const {
@@ -241,7 +251,14 @@ app.get("/api/listings", async (req, res) => {
   }
 });
 
-// ================= FR2, FR3, FR13, FR14, FR16, FR17: Skelbimai =================
+app.get("/api/users/me/listings", requireAuth, async (req, res) => {
+  const items = await db.collection("listings")
+    .find({ sellerId: req.currentUser._id, status: { $ne: "removed" } })
+    .sort({ createdAt: -1 })
+    .toArray();
+  res.json(items);
+});
+
 app.get("/api/listings/:id", async (req, res) => {
   try {
     const id = oid(req.params.id);
@@ -254,9 +271,9 @@ app.get("/api/listings/:id", async (req, res) => {
         eventType: "view",
         listingId: id,
         sellerId: listing.sellerId,
-        userId: req.currentUser?._id,
-        make: listing.make,
-        model: listing.model,
+        ...(req.currentUser?._id ? { userId: req.currentUser._id } : {}),
+        ...(listing.make ? { make: listing.make } : {}),
+        ...(listing.model ? { model: listing.model } : {}),
         createdAt: new Date()
       });
       listing.viewsCount = (listing.viewsCount || 0) + 1;
@@ -277,13 +294,14 @@ app.post("/api/listings", requireAuth, requireSeller, async (req, res) => {
   try {
     const d = req.body;
     const now = new Date();
+    const numericPrice = Number(d.price);
     const doc = {
       sellerId: req.currentUser._id,
       title: d.title || `${d.make} ${d.model}`,
       make: d.make,
       model: d.model,
       year: Number(d.year),
-      price: Number(d.price),
+      price: numericPrice,
       currency: "EUR",
       mileage: Number(d.mileage),
       fuel: d.fuel,
@@ -304,7 +322,7 @@ app.post("/api/listings", requireAuth, requireSeller, async (req, res) => {
       renewedCount: 0,
       viewsCount: 0,
       favoritesCount: 0,
-      priceHistory: [{ price: Number(d.price), changedAt: now }]
+      priceHistory: [{ price: numericPrice, changedAt: now }]
     };
 
     const r = await db.collection("listings").insertOne(doc);
@@ -317,7 +335,6 @@ app.post("/api/listings", requireAuth, requireSeller, async (req, res) => {
   }
 });
 
-// FR3 + FR17: Redagavimas ir kainos istorija (su Redis užraktu)
 app.patch("/api/listings/:id", requireAuth, async (req, res) => {
   try {
     const id = oid(req.params.id);
@@ -336,9 +353,13 @@ app.patch("/api/listings/:id", requireAuth, async (req, res) => {
 
       const now = new Date();
       const updates = { updatedAt: now };
-      for (const k of ["title", "year", "mileage", "fuel", "gearbox", "bodyType", "description", "color"]) {
+      for (const k of ["title", "fuel", "gearbox", "bodyType", "description", "color"]) {
         if (req.body[k] !== undefined) updates[k] = req.body[k];
       }
+      if (req.body.year !== undefined) updates.year = Number(req.body.year);
+      if (req.body.mileage !== undefined) updates.mileage = Number(req.body.mileage);
+      if (req.body.city !== undefined) updates.location = { city: req.body.city };
+
       const pushOps = {};
       if (req.body.price !== undefined && Number(req.body.price) !== existing.price) {
         const newPrice = Number(req.body.price);
@@ -367,7 +388,6 @@ app.patch("/api/listings/:id", requireAuth, async (req, res) => {
   }
 });
 
-// FR3: Pažymėti parduota (su Redis užraktu)
 app.post("/api/listings/:id/sold", requireAuth, async (req, res) => {
   try {
     const id = oid(req.params.id);
@@ -395,7 +415,6 @@ app.post("/api/listings/:id/sold", requireAuth, async (req, res) => {
   }
 });
 
-// FR3: Minkštas skelbimo pašalinimas (status: "removed")
 app.delete("/api/listings/:id", requireAuth, async (req, res) => {
   try {
     const id = oid(req.params.id);
@@ -419,7 +438,6 @@ app.delete("/api/listings/:id", requireAuth, async (req, res) => {
   }
 });
 
-// FR13: Pratęsti galiojimą 30 d. (su Redis užraktu nuo dvigubo pratęsimo)
 app.post("/api/listings/:id/renew", requireAuth, async (req, res) => {
   try {
     const id = oid(req.params.id);
@@ -462,58 +480,63 @@ app.post("/api/listings/:id/renew", requireAuth, async (req, res) => {
   }
 });
 
-// FR14: Telefono numerio paspaudimas
 app.post("/api/listings/:id/phone-click", async (req, res) => {
-  const id = oid(req.params.id);
-  const l = await db.collection("listings").findOne({ _id: id });
-  if (!l) return res.status(404).json({ error: "Skelbimas nerastas" });
-  await db.collection("events").insertOne({
-    eventType: "phone_click",
-    listingId: id,
-    sellerId: l.sellerId,
-    userId: req.currentUser?._id,
-    make: l.make,
-    model: l.model,
-    createdAt: new Date()
-  });
-  const seller = await db.collection("users").findOne({ _id: l.sellerId }, { projection: { phone: 1 } });
-  res.json({ phone: seller?.phone || "+37060000000" });
+  try {
+    const id = oid(req.params.id);
+    const l = await db.collection("listings").findOne({ _id: id });
+    if (!l) return res.status(404).json({ error: "Skelbimas nerastas" });
+    await db.collection("events").insertOne({
+      eventType: "phone_click",
+      listingId: id,
+      sellerId: l.sellerId,
+      ...(req.currentUser?._id ? { userId: req.currentUser._id } : {}),
+      ...(l.make ? { make: l.make } : {}),
+      ...(l.model ? { model: l.model } : {}),
+      createdAt: new Date()
+    });
+    const seller = await db.collection("users").findOne({ _id: l.sellerId }, { projection: { phone: 1 } });
+    res.json({ phone: seller?.phone || "+37060000000" });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
-// FR16: Panašūs skelbimai (su Redis cache)
 app.get("/api/listings/:id/similar", async (req, res) => {
-  const id = oid(req.params.id);
-  const result = await cached(cacheKeys.similar(id), 60, async () => {
-    const b = await db.collection("listings").findOne({ _id: id });
-    if (!b) return [];
-    return db.collection("listings").aggregate([
-      {
-        $match: {
-          _id: { $ne: b._id },
-          status: "active",
-          price: { $gte: b.price * 0.6, $lte: b.price * 1.5 },
-          year: { $gte: b.year - 5, $lte: b.year + 5 }
-        }
-      },
-      {
-        $addFields: {
-          similarity: {
-            $add: [
-              { $abs: { $subtract: ["$price", b.price] } },
-              { $multiply: [{ $abs: { $subtract: ["$year", b.year] } }, 500] },
-              { $cond: [{ $eq: ["$make", b.make] }, 0, 2000] }
-            ]
+  try {
+    const id = oid(req.params.id);
+    const result = await cached(cacheKeys.similar(id), 60, async () => {
+      const b = await db.collection("listings").findOne({ _id: id });
+      if (!b) return [];
+      return db.collection("listings").aggregate([
+        {
+          $match: {
+            _id: { $ne: b._id },
+            status: "active",
+            price: { $gte: b.price * 0.6, $lte: b.price * 1.5 },
+            year: { $gte: b.year - 5, $lte: b.year + 5 }
           }
-        }
-      },
-      { $sort: { similarity: 1 } },
-      { $limit: 4 }
-    ]).toArray();
-  });
-  res.json({ cache: result.source, items: result.data });
+        },
+        {
+          $addFields: {
+            similarity: {
+              $add: [
+                { $abs: { $subtract: ["$price", b.price] } },
+                { $multiply: [{ $abs: { $subtract: ["$year", b.year] } }, 500] },
+                { $cond: [{ $eq: ["$make", b.make] }, 0, 2000] }
+              ]
+            }
+          }
+        },
+        { $sort: { similarity: 1 } },
+        { $limit: 4 }
+      ]).toArray();
+    });
+    res.json({ cache: result.source, items: result.data });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
-// ================= FR5: Mėgstamiausi =================
 app.get("/api/favorites", requireAuth, async (req, res) => {
   const items = await db.collection("favorites").aggregate([
     { $match: { userId: req.currentUser._id } },
@@ -525,10 +548,10 @@ app.get("/api/favorites", requireAuth, async (req, res) => {
 });
 
 app.post("/api/favorites/:listingId", requireAuth, async (req, res) => {
-  const listingId = oid(req.params.listingId);
-  const l = await db.collection("listings").findOne({ _id: listingId, status: "active" });
-  if (!l) return res.status(404).json({ error: "Skelbimas neaktyvus" });
   try {
+    const listingId = oid(req.params.listingId);
+    const l = await db.collection("listings").findOne({ _id: listingId, status: "active" });
+    if (!l) return res.status(404).json({ error: "Skelbimas neaktyvus" });
     await db.collection("favorites").insertOne({ userId: req.currentUser._id, listingId, createdAt: new Date() });
     await db.collection("listings").updateOne({ _id: listingId }, { $inc: { favoritesCount: 1 } });
     await db.collection("events").insertOne({
@@ -536,25 +559,28 @@ app.post("/api/favorites/:listingId", requireAuth, async (req, res) => {
       listingId,
       sellerId: l.sellerId,
       userId: req.currentUser._id,
-      make: l.make,
-      model: l.model,
+      ...(l.make ? { make: l.make } : {}),
+      ...(l.model ? { model: l.model } : {}),
       createdAt: new Date()
     });
     res.status(201).json({ ok: true });
   } catch (e) {
     if (e.code === 11000) return res.status(409).json({ error: "Jau pridėta į mėgstamiausius" });
-    throw e;
+    res.status(400).json({ error: e.message });
   }
 });
 
 app.delete("/api/favorites/:listingId", requireAuth, async (req, res) => {
-  const listingId = oid(req.params.listingId);
-  const del = await db.collection("favorites").deleteOne({ userId: req.currentUser._id, listingId });
-  if (del.deletedCount) await db.collection("listings").updateOne({ _id: listingId }, { $inc: { favoritesCount: -1 } });
-  res.json({ ok: true });
+  try {
+    const listingId = oid(req.params.listingId);
+    const del = await db.collection("favorites").deleteOne({ userId: req.currentUser._id, listingId });
+    if (del.deletedCount) await db.collection("listings").updateOne({ _id: listingId }, { $inc: { favoritesCount: -1 } });
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
-// ================= FR6: Žinutės ir pokalbiai =================
 app.get("/api/conversations", requireAuth, async (req, res) => {
   const uid = req.currentUser._id;
   const list = await db.collection("conversations").aggregate([
@@ -567,79 +593,90 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
 });
 
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
-  const convId = oid(req.params.id);
-  const conv = await db.collection("conversations").findOne({ _id: convId });
-  if (!conv) return res.status(404).json({ error: "Pokalbis nerastas" });
-  const uid = req.currentUser._id;
-  if (!conv.buyerId.equals(uid) && !conv.sellerId.equals(uid)) {
-    return res.status(403).json({ error: "Neturite prieigos prie šio pokalbio" });
-  }
+  try {
+    const convId = oid(req.params.id);
+    const conv = await db.collection("conversations").findOne({ _id: convId });
+    if (!conv) return res.status(404).json({ error: "Pokalbis nerastas" });
+    const uid = req.currentUser._id;
+    if (!conv.buyerId.equals(uid) && !conv.sellerId.equals(uid)) {
+      return res.status(403).json({ error: "Neturite prieigos prie šio pokalbio" });
+    }
 
-  const msgs = await db.collection("messages").find({ conversationId: convId }).sort({ createdAt: 1 }).toArray();
-  res.json(msgs);
+    const msgs = await db.collection("messages").find({ conversationId: convId }).sort({ createdAt: 1 }).toArray();
+    res.json(msgs);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 app.post("/api/listings/:id/messages", requireAuth, async (req, res) => {
-  const listingId = oid(req.params.id);
-  const buyerId = req.currentUser._id;
-  const l = await db.collection("listings").findOne({ _id: listingId });
-  if (!l) return res.status(404).json({ error: "Skelbimas nerastas" });
-  if (l.sellerId.equals(buyerId)) return res.status(400).json({ error: "Negalima rašyti sau" });
+  try {
+    const listingId = oid(req.params.id);
+    const buyerId = req.currentUser._id;
+    const l = await db.collection("listings").findOne({ _id: listingId });
+    if (!l) return res.status(404).json({ error: "Skelbimas nerastas" });
+    if (l.sellerId.equals(buyerId)) return res.status(400).json({ error: "Negalima rašyti sau" });
 
-  const now = new Date();
-  await db.collection("conversations").updateOne(
-    { listingId, buyerId },
-    { $setOnInsert: { sellerId: l.sellerId, createdAt: now, lastMessageAt: now } },
-    { upsert: true }
-  );
-  const conv = await db.collection("conversations").findOne({ listingId, buyerId });
-  await db.collection("messages").insertOne({
-    conversationId: conv._id,
-    senderId: buyerId,
-    text: req.body.text,
-    createdAt: now
-  });
-  await db.collection("conversations").updateOne(
-    { _id: conv._id },
-    { $set: { lastMessageAt: now, lastMessageText: req.body.text.slice(0, 100), lastSenderId: buyerId } }
-  );
-  await db.collection("events").insertOne({
-    eventType: "message_sent",
-    listingId,
-    sellerId: l.sellerId,
-    userId: buyerId,
-    make: l.make,
-    model: l.model,
-    createdAt: now
-  });
-  res.status(201).json({ conversationId: conv._id });
+    const now = new Date();
+    await db.collection("conversations").updateOne(
+      { listingId, buyerId },
+      { $setOnInsert: { sellerId: l.sellerId, createdAt: now, lastMessageAt: now } },
+      { upsert: true }
+    );
+    const conv = await db.collection("conversations").findOne({ listingId, buyerId });
+    await db.collection("messages").insertOne({
+      conversationId: conv._id,
+      senderId: buyerId,
+      text: req.body.text,
+      createdAt: now
+    });
+    await db.collection("conversations").updateOne(
+      { _id: conv._id },
+      { $set: { lastMessageAt: now, lastMessageText: req.body.text.slice(0, 100), lastSenderId: buyerId } }
+    );
+    await db.collection("events").insertOne({
+      eventType: "message_sent",
+      listingId,
+      sellerId: l.sellerId,
+      userId: buyerId,
+      ...(l.make ? { make: l.make } : {}),
+      ...(l.model ? { model: l.model } : {}),
+      createdAt: now
+    });
+    res.status(201).json({ conversationId: conv._id });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
-// ================= FR7 & FR15: Pardavėjo profilis ir atsiliepimai =================
 app.get("/api/sellers/:id", async (req, res) => {
-  const sellerId = oid(req.params.id);
-  const result = await cached(cacheKeys.seller(sellerId), 45, async () => {
-    const seller = await db.collection("users").findOne({ _id: sellerId }, { projection: { passwordHash: 0 } });
-    if (!seller) return null;
+  try {
+    const sellerId = oid(req.params.id);
+    const result = await cached(cacheKeys.seller(sellerId), 45, async () => {
+      const seller = await db.collection("users").findOne({ _id: sellerId }, { projection: { passwordHash: 0 } });
+      if (!seller) return null;
 
-    const listings = await db.collection("listings").find({ sellerId, status: "active" }).sort({ createdAt: -1 }).toArray();
-    const reviews = await db.collection("reviews").find({ sellerId }).sort({ createdAt: -1 }).toArray();
-    return { seller, listings, reviews };
-  });
+      const listings = await db.collection("listings").find({ sellerId, status: "active" }).sort({ createdAt: -1 }).toArray();
+      const reviews = await db.collection("reviews").find({ sellerId }).sort({ createdAt: -1 }).toArray();
+      return { seller, listings, reviews };
+    });
 
-  if (!result.data) return res.status(404).json({ error: "Pardavėjas nerastas" });
-  res.json({ cache: result.source, ...result.data });
+    if (!result.data) return res.status(404).json({ error: "Pardavėjas nerastas" });
+    res.json({ cache: result.source, ...result.data });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 app.post("/api/sellers/:id/reviews", requireAuth, async (req, res) => {
-  const sellerId = oid(req.params.id);
-  const authorId = req.currentUser._id;
-  if (sellerId.equals(authorId)) return res.status(400).json({ error: "Negalima vertinti savęs" });
-
-  const conv = await db.collection("conversations").findOne({ buyerId: authorId, sellerId });
-  if (!conv) return res.status(403).json({ error: "Atsiliepimą gali palikti tik pirkėjas, rašęs pardavėjui" });
-
   try {
+    const sellerId = oid(req.params.id);
+    const authorId = req.currentUser._id;
+    if (sellerId.equals(authorId)) return res.status(400).json({ error: "Negalima vertinti savęs" });
+
+    const conv = await db.collection("conversations").findOne({ buyerId: authorId, sellerId });
+    if (!conv) return res.status(403).json({ error: "Atsiliepimą gali palikti tik pirkėjas, rašęs pardavėjui" });
+
     await db.collection("reviews").insertOne({
       sellerId,
       authorId,
@@ -662,28 +699,45 @@ app.post("/api/sellers/:id/reviews", requireAuth, async (req, res) => {
     res.status(201).json({ ok: true });
   } catch (e) {
     if (e.code === 11000) return res.status(409).json({ error: "Jau įvertinote šį pardavėją" });
-    throw e;
+    res.status(400).json({ error: e.message });
   }
 });
 
-// ================= FR8: Išsaugotos paieškos ir pranešimai =================
 app.get("/api/saved-searches", requireAuth, async (req, res) => {
   const items = await db.collection("savedSearches").find({ userId: req.currentUser._id }).sort({ createdAt: -1 }).toArray();
   res.json(items);
 });
 
 app.post("/api/saved-searches", requireAuth, async (req, res) => {
-  const now = new Date();
-  const doc = {
-    userId: req.currentUser._id,
-    name: req.body.name || "Mano paieška",
-    filters: req.body.filters || {},
-    notify: true,
-    createdAt: now,
-    lastCheckedAt: now
-  };
-  const r = await db.collection("savedSearches").insertOne(doc);
-  res.status(201).json({ _id: r.insertedId, ...doc });
+  try {
+    const now = new Date();
+    const rawFilters = req.body.filters || {};
+    const filters = {};
+    for (const key of [
+      "q", "make", "model", "priceMin", "priceMax", "yearMin", "yearMax",
+      "mileageMax", "fuel", "gearbox", "bodyType", "drivetrain", "condition",
+      "firstRegCountry", "city"
+    ]) {
+      if (rawFilters[key] !== undefined && rawFilters[key] !== "") {
+        filters[key] = ["priceMin", "priceMax", "yearMin", "yearMax", "mileageMax"].includes(key)
+          ? Number(rawFilters[key])
+          : rawFilters[key];
+      }
+    }
+
+    const doc = {
+      userId: req.currentUser._id,
+      name: (req.body.name || "Mano paieška").slice(0, 100),
+      filters,
+      notify: true,
+      createdAt: now,
+      lastCheckedAt: now
+    };
+    const r = await db.collection("savedSearches").insertOne(doc);
+    res.status(201).json({ _id: r.insertedId, ...doc });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 app.get("/api/notifications", requireAuth, async (req, res) => {
@@ -692,15 +746,18 @@ app.get("/api/notifications", requireAuth, async (req, res) => {
 });
 
 app.patch("/api/notifications/:id/read", requireAuth, async (req, res) => {
-  const id = oid(req.params.id);
-  await db.collection("notifications").updateOne(
-    { _id: id, userId: req.currentUser._id },
-    { $set: { isRead: true } }
-  );
-  res.json({ ok: true });
+  try {
+    const id = oid(req.params.id);
+    await db.collection("notifications").updateOne(
+      { _id: id, userId: req.currentUser._id },
+      { $set: { isRead: true } }
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
-// ================= FR10: Analitika (su Redis cache) =================
 app.get("/api/analytics/overview", async (_req, res) => {
   const result = await cached(cacheKeys.analyticsOverview(), 30, async () => {
     const topMakes = await db.collection("events").aggregate([
@@ -733,7 +790,6 @@ app.get("/api/analytics/overview", async (_req, res) => {
   res.json({ cache: result.source, ...result.data });
 });
 
-// ================= FR11: Duomenų archyvas =================
 app.get("/api/users/me/archive", requireAuth, async (req, res) => {
   const uid = req.currentUser._id;
   const conversations = await db.collection("conversations").find({ $or: [{ buyerId: uid }, { sellerId: uid }] }).toArray();
@@ -752,15 +808,15 @@ app.get("/api/users/me/archive", requireAuth, async (req, res) => {
   });
 });
 
-// ================= FR12: Skundai ir administravimas =================
 app.post("/api/listings/:id/report", requireAuth, async (req, res) => {
   try {
     const listingId = oid(req.params.id);
+    const reason = VALID_REPORT_REASONS.has(req.body.reason) ? req.body.reason : "other";
     await db.collection("reports").insertOne({
       listingId,
       reporterId: req.currentUser._id,
-      reason: req.body.reason || "other",
-      description: req.body.description || "",
+      reason,
+      description: String(req.body.description || "").slice(0, 2000),
       status: "open",
       createdAt: new Date()
     });
@@ -781,27 +837,31 @@ app.get("/api/admin/reports", requireAdmin, async (_req, res) => {
 });
 
 app.post("/api/admin/reports/:id/resolve", requireAdmin, async (req, res) => {
-  const id = oid(req.params.id);
-  const { decision, adminNote = "" } = req.body;
-  const r = await db.collection("reports").findOne({ _id: id });
-  if (!r) return res.status(404).json({ error: "Skundas nerastas" });
+  try {
+    const id = oid(req.params.id);
+    const { decision, adminNote = "" } = req.body;
+    const r = await db.collection("reports").findOne({ _id: id });
+    if (!r) return res.status(404).json({ error: "Skundas nerastas" });
 
-  const now = new Date();
-  if (decision === "listing_hidden") {
-    await db.collection("listings").updateOne(
-      { _id: r.listingId },
-      { $set: { status: "hidden", hiddenAt: now, hiddenBy: req.currentUser._id, hiddenReason: adminNote } }
+    const now = new Date();
+    if (decision === "listing_hidden") {
+      await db.collection("listings").updateOne(
+        { _id: r.listingId },
+        { $set: { status: "hidden", hiddenAt: now, hiddenBy: req.currentUser._id, hiddenReason: adminNote } }
+      );
+      const updated = await db.collection("listings").findOne({ _id: r.listingId });
+      await syncListingToElastic(updated);
+      if (updated?.sellerId) await invalidateCache([cacheKeys.seller(updated.sellerId)]);
+    }
+    await db.collection("reports").updateOne(
+      { _id: id },
+      { $set: { status: "resolved", decision, adminNote, handledBy: req.currentUser._id, resolvedAt: now } }
     );
-    const updated = await db.collection("listings").findOne({ _id: r.listingId });
-    await syncListingToElastic(updated);
-    if (updated?.sellerId) await invalidateCache([cacheKeys.seller(updated.sellerId)]);
+    await invalidateCache(["search:", "analytics:", cacheKeys.similar(r.listingId)]);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
   }
-  await db.collection("reports").updateOne(
-    { _id: id },
-    { $set: { status: "resolved", decision, adminNote, handledBy: req.currentUser._id, resolvedAt: now } }
-  );
-  await invalidateCache(["search:", "analytics:", cacheKeys.similar(r.listingId)]);
-  res.json({ ok: true });
 });
 
 initConnections()
