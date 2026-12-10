@@ -231,6 +231,15 @@ export default function App() {
   const [myListingsLoading, setMyListingsLoading] = useState(false);
   const [myListingsDebug, setMyListingsDebug] = useState("");
 
+  const [profileUserId, setProfileUserId] = useState("");
+  const [profileData, setProfileData] = useState(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [profileReviewRating, setProfileReviewRating] = useState(5);
+  const [profileReviewText, setProfileReviewText] = useState("");
+  const [profileReviewError, setProfileReviewError] = useState("");
+  const [submittingProfileReview, setSubmittingProfileReview] = useState(false);
+
   const [newCar, setNewCar] = useState(() => ({ ...EMPTY_CAR_FORM }));
   const [newImageUrl, setNewImageUrl] = useState("");
   const [editImageUrl, setEditImageUrl] = useState("");
@@ -372,6 +381,84 @@ export default function App() {
       setMyListingsDebug(`Klaida: ${msg}`);
     } finally {
       setMyListingsLoading(false);
+    }
+  }
+
+  async function loadUserProfile(userId) {
+    const targetId = String(userId || "").trim();
+    if (!targetId) {
+      setProfileError("Nenurodytas naudotojo identifikatorius.");
+      setProfileData(null);
+      return;
+    }
+
+    setProfileUserId(targetId);
+    setProfileLoading(true);
+    setProfileError("");
+    try {
+      const data = await api(`/api/sellers/${targetId}`);
+      if (data.error || !data.seller) {
+        setProfileError(data.error || "Naudotojo profilis nerastas.");
+        setProfileData(null);
+        return;
+      }
+      setProfileData({
+        seller: data.seller,
+        listings: Array.isArray(data.listings) ? data.listings : [],
+        reviews: Array.isArray(data.reviews) ? data.reviews : []
+      });
+    } catch (err) {
+      setProfileError(err.message || "Nepavyko įkelti profilio.");
+      setProfileData(null);
+    } finally {
+      setProfileLoading(false);
+    }
+  }
+
+  async function openUserProfile(userId) {
+    if (!userId) return;
+    setSelected(null);
+    setDetailError("");
+    setProfileReviewError("");
+    setTab("profile");
+    await loadUserProfile(userId);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function handleProfileReviewSubmit(e) {
+    e.preventDefault();
+    if (!profileUserId) return;
+
+    const ratingNum = Number(profileReviewRating);
+    if (!Number.isInteger(ratingNum) || ratingNum < 1 || ratingNum > 5) {
+      setProfileReviewError("Įvertinimas turi būti nuo 1 iki 5.");
+      return;
+    }
+
+    setSubmittingProfileReview(true);
+    setProfileReviewError("");
+    try {
+      const resData = await api(`/api/sellers/${profileUserId}/reviews`, {
+        method: "POST",
+        body: JSON.stringify({
+          rating: ratingNum,
+          text: profileReviewText.trim()
+        })
+      });
+
+      if (resData.error) {
+        setProfileReviewError(resData.error);
+        return;
+      }
+
+      setProfileReviewText("");
+      setProfileReviewRating(5);
+      await loadUserProfile(profileUserId);
+      alert("Atsiliepimas išsaugotas!");
+    } catch (err) {
+      setProfileReviewError(err.message || "Nepavyko pateikti atsiliepimo.");
+    } finally {
+      setSubmittingProfileReview(false);
     }
   }
 
@@ -611,6 +698,9 @@ export default function App() {
     }
     if (tab === "myListings" && token) {
       loadMyListings(token);
+    }
+    if (tab === "profile" && profileUserId) {
+      loadUserProfile(profileUserId);
     }
   }, [tab, token, currentUser?._id]);
 
@@ -1112,6 +1202,209 @@ export default function App() {
           Peržiūros: {listing.viewsCount || 0} · Mėgstami: {listing.favoritesCount || 0}
         </p>
         <div className="row">{actions}</div>
+      </div>
+    );
+  }
+
+  function renderProfileTab() {
+    const pUser = profileData?.seller;
+    const pListings = Array.isArray(profileData?.listings) ? profileData.listings : [];
+    const pReviews = Array.isArray(profileData?.reviews) ? profileData.reviews : [];
+    const isOwnProfile = Boolean(currentUser?._id && pUser?._id && String(currentUser._id) === String(pUser._id));
+    const alreadyReviewedProfile = Boolean(
+      currentUser?._id &&
+      pReviews.some((rev) => String(rev.authorId) === String(currentUser._id))
+    );
+    const fullName = pUser
+      ? `${pUser.firstName || ""} ${pUser.lastName || ""}`.trim() || "Naudotojas"
+      : "Naudotojas";
+
+    return (
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setTab("browse");
+              setProfileError("");
+            }}
+          >
+            ← Grįžti į skelbimus
+          </button>
+          <span className="badge">Viešas naudotojo profilis</span>
+        </div>
+
+        {profileLoading && <p className="muted">Kraunamas profilis…</p>}
+        {!profileLoading && profileError && (
+          <p className="form-error" role="alert">{profileError}</p>
+        )}
+
+        {!profileLoading && !profileError && pUser && (
+          <>
+            <div className="card" style={{ background: "#f8fafc" }}>
+              <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+                <div>
+                  <h2 style={{ margin: 0 }}>{fullName}</h2>
+                  {pUser.sellerType === "company" && pUser.companyName && (
+                    <div className="muted" style={{ marginTop: 4 }}>Įmonė: {pUser.companyName}</div>
+                  )}
+                  <p style={{ margin: "8px 0 0", fontSize: 14 }}>
+                    <span className="badge">
+                      Tipas: {SELLER_TYPE_LABELS[pUser.sellerType] || SELLER_TYPE_LABELS.private}
+                    </span>
+                    {pUser.city && <span className="badge">Miestas: {pUser.city}</span>}
+                    {pUser.phone && <span className="badge">Tel.: {pUser.phone}</span>}
+                    {pUser.createdAt && (
+                      <span className="badge">Narys nuo: {formatDate(pUser.createdAt)}</span>
+                    )}
+                  </p>
+                </div>
+
+                <div style={{ textAlign: "right" }}>
+                  <div className="price">{pUser.ratingAvg ?? 0} / 5 ★</div>
+                  <div className="muted" style={{ fontSize: 13 }}>
+                    {pUser.ratingCount ?? pReviews.length} atsiliepimų · {pListings.length} skelbimų
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="card" style={{ background: "#f8fafc", marginTop: 16 }}>
+              <h3 style={{ marginTop: 0 }}>
+                Atsiliepimai ({pUser.ratingCount ?? pReviews.length})
+              </h3>
+
+              {currentUser && !isOwnProfile && !alreadyReviewedProfile && (
+                <form onSubmit={handleProfileReviewSubmit} style={{ marginBottom: 14 }}>
+                  <div className="row" style={{ gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+                    <label style={{ fontSize: 13, fontWeight: 600 }}>
+                      Įvertinimas (1–5):{" "}
+                      <select
+                        aria-label="Profilio įvertinimas nuo 1 iki 5"
+                        value={profileReviewRating}
+                        onChange={(e) => setProfileReviewRating(Number(e.target.value))}
+                        disabled={submittingProfileReview}
+                      >
+                        <option value={5}>5 ★ — Puikiai</option>
+                        <option value={4}>4 ★ — Gerai</option>
+                        <option value={3}>3 ★ — Vidutiniškai</option>
+                        <option value={2}>2 ★ — Prastai</option>
+                        <option value={1}>1 ★ — Labai prastai</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <textarea
+                    style={{ width: "100%" }}
+                    rows="2"
+                    placeholder="Parašykite atsiliepimą apie šį naudotoją..."
+                    value={profileReviewText}
+                    onChange={(e) => setProfileReviewText(e.target.value)}
+                    disabled={submittingProfileReview}
+                  />
+
+                  {profileReviewError && (
+                    <p className="form-error" role="alert" style={{ marginTop: 6 }}>
+                      {profileReviewError}
+                    </p>
+                  )}
+
+                  <div className="row" style={{ marginTop: 8 }}>
+                    <button type="submit" disabled={submittingProfileReview}>
+                      {submittingProfileReview ? "Siunčiama…" : "Palikti atsiliepimą"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {currentUser && !isOwnProfile && alreadyReviewedProfile && (
+                <p className="muted" style={{ fontSize: 13 }}>
+                  Jūs jau pateikėte atsiliepimą šiam naudotojui.
+                </p>
+              )}
+
+              {currentUser && isOwnProfile && (
+                <p className="muted" style={{ fontSize: 13 }}>
+                  Tai jūsų profilis — savo paties įvertinti negalima.
+                </p>
+              )}
+
+              {!currentUser && (
+                <p className="muted" style={{ fontSize: 13 }}>
+                  Norėdami palikti atsiliepimą,{" "}
+                  <button
+                    type="button"
+                    className="inline-button"
+                    onClick={() => { setAuthMode("login"); setShowAuth(true); }}
+                  >
+                    prisijunkite
+                  </button>.
+                </p>
+              )}
+
+              {pReviews.length === 0 ? (
+                <p className="muted" style={{ marginBottom: 0 }}>Atsiliepimų dar nėra.</p>
+              ) : (
+                pReviews.map((rev, idx) => (
+                  <div
+                    key={rev._id || `prof-rev-${idx}`}
+                    style={{
+                      padding: "8px 10px",
+                      background: "#ffffff",
+                      borderRadius: 6,
+                      border: "1px solid #e2e8f0",
+                      marginBottom: 8
+                    }}
+                  >
+                    <div className="row" style={{ justifyContent: "space-between", fontSize: 13 }}>
+                      <div>
+                        <strong>{rev.authorName || "Registruotas naudotojas"}</strong>
+                        <span className="badge" style={{ marginLeft: 8 }}>{rev.rating} / 5 ★</span>
+                      </div>
+                      <span className="muted" style={{ fontSize: 12 }}>{formatDate(rev.createdAt)}</span>
+                    </div>
+                    {rev.text ? (
+                      <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 14 }}>{rev.text}</p>
+                    ) : (
+                      <p className="muted" style={{ margin: "6px 0 0", fontSize: 13 }}>Įvertinimas be komentaro.</p>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div style={{ marginTop: 20 }}>
+              <h3>Naudotojo skelbimai ({pListings.length})</h3>
+              {pListings.length === 0 ? (
+                <p className="muted">Šis naudotojas skelbimų neturi.</p>
+              ) : (
+                <div className="listing-list">
+                  {pListings.map((l) => (
+                    <div
+                      key={l._id}
+                      className={`card listing-item-row ${l.status === "sold" ? "listing-card--sold" : ""}`}
+                    >
+                      {renderListingThumbnails(l)}
+                      {renderListingCardBody(
+                        l,
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTab("browse");
+                            openListing(l._id);
+                          }}
+                        >
+                          Peržiūrėti skelbimą
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -1988,7 +2281,13 @@ export default function App() {
         <div className="row">
           {currentUser ? (
             <>
-              <span>{currentUser.firstName} {currentUser.lastName}</span>
+              <button
+                type="button"
+                className={tab === "profile" && String(profileUserId) === String(currentUser._id) ? "" : "secondary"}
+                onClick={() => openUserProfile(currentUser._id)}
+              >
+                Mano profilis ({currentUser.firstName} {currentUser.lastName})
+              </button>
               <button className="secondary" onClick={downloadArchive}>Mano archyvas</button>
               <button className="secondary" onClick={handleLogout}>Atsijungti</button>
             </>
@@ -2259,6 +2558,7 @@ export default function App() {
                 const isFav = favoriteIds.has(String(l._id));
                 const isToggling = togglingFavoriteId === String(l._id);
                 const isSold = l.status === "sold";
+                const sellerIdStr = l.sellerId ? String(l.sellerId) : "";
                 return (
                   <div
                     key={l._id}
@@ -2269,6 +2569,15 @@ export default function App() {
                       l,
                       <>
                         <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
+                        {sellerIdStr && (
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => openUserProfile(sellerIdStr)}
+                          >
+                            Pardavėjo profilis
+                          </button>
+                        )}
                         {currentUser ? (
                           <button
                             type="button"
@@ -2411,19 +2720,32 @@ export default function App() {
               {renderListingSpecs(selectedListing)}
             </div>
 
-            {selectedSeller && (
+            {(selectedSeller || selectedListing.sellerId) && (
               <div className="card" style={{ background: "#f8fafc", margin: "16px 0" }}>
-                <h4>Pardavėjas</h4>
-                <p style={{ margin: "4px 0" }}>
-                  <strong>{selectedSeller.firstName} {selectedSeller.lastName}</strong>
-                  {selectedSeller.sellerType === "company" && selectedSeller.companyName ? ` (${selectedSeller.companyName})` : ""}
-                  {selectedSeller.sellerType ? ` · ${selectedSeller.sellerType === "company" ? "Įmonė" : "Privatus"}` : ""}
-                  {selectedSeller.city ? ` · ${selectedSeller.city}` : ""}
-                </p>
-                {hasValue(selectedSeller.ratingAvg) && (
-                  <p className="muted" style={{ margin: "4px 0", fontSize: 13 }}>
-                    Įvertinimas: {selectedSeller.ratingAvg} / 5 ({selectedSeller.ratingCount || 0} atsiliepimų)
-                  </p>
+                <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <h4 style={{ margin: 0 }}>Pardavėjas</h4>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => openUserProfile(selectedSeller?._id || selectedListing.sellerId)}
+                  >
+                    Atidaryti pardavėjo profilį
+                  </button>
+                </div>
+                {selectedSeller && (
+                  <>
+                    <p style={{ margin: "8px 0 4px" }}>
+                      <strong>{selectedSeller.firstName} {selectedSeller.lastName}</strong>
+                      {selectedSeller.sellerType === "company" && selectedSeller.companyName ? ` (${selectedSeller.companyName})` : ""}
+                      {selectedSeller.sellerType ? ` · ${selectedSeller.sellerType === "company" ? "Įmonė" : "Privatus"}` : ""}
+                      {selectedSeller.city ? ` · ${selectedSeller.city}` : ""}
+                    </p>
+                    {hasValue(selectedSeller.ratingAvg) && (
+                      <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+                        Įvertinimas: {selectedSeller.ratingAvg} / 5 ({selectedSeller.ratingCount || 0} atsiliepimų)
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -2529,6 +2851,8 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {tab === "profile" && renderProfileTab()}
 
         {tab === "create" && (
           <form className="card" onSubmit={handleCreateListing}>

@@ -1117,12 +1117,16 @@ app.post("/api/listings/:id/messages", requireAuth, async (req, res) => {
 
 app.get("/api/sellers/:id", async (req, res) => {
   try {
+    await expireOverdueListings();
     const sellerId = oid(req.params.id);
     const result = await cached(cacheKeys.seller(sellerId), 45, async () => {
       const seller = await db.collection("users").findOne({ _id: sellerId }, { projection: { passwordHash: 0 } });
       if (!seller) return null;
 
-      const listings = await db.collection("listings").find({ sellerId, status: "active" }).sort({ createdAt: -1 }).toArray();
+      const listings = await db.collection("listings")
+        .find({ sellerId, status: { $in: ["active", "sold"] } })
+        .sort({ createdAt: -1 })
+        .toArray();
       const reviews = await getReviewsForSeller(sellerId);
       return { seller, listings, reviews };
     });
