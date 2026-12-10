@@ -2114,7 +2114,8 @@ export default function App() {
                   display: "grid",
                   gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
                   gap: 12,
-                  marginTop: 10
+                  marginTop: 10,
+                  alignItems: "center"
                 }}
               >
                 <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "nowrap", minWidth: 0 }}>
@@ -2178,38 +2179,26 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="sort-bar" role="group" aria-label="Rikiavimo pasirinkimas">
-                <span className="sort-bar__title">Rikiavimas:</span>
-                <div className="sort-pills">
-                  {SORT_PRESETS.map((preset) => {
-                    const active = filters.status === "active" && filters.sort === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`sort-pill ${active ? "sort-pill--active" : "secondary"}`}
-                        aria-pressed={active}
-                        onClick={() => setFilters({ ...filters, status: "active", sort: preset.id, page: 1 })}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
+              <div className="row" style={{ justifyContent: "space-between", marginTop: 10, gap: 10 }}>
+                <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>Būsenos filtras:</span>
                   <button
                     type="button"
                     className={`sort-pill ${filters.status === "sold" ? "sort-pill--active" : "secondary"}`}
                     aria-pressed={filters.status === "sold"}
                     onClick={() =>
-                      setFilters((prev) =>
-                        prev.status === "sold"
-                          ? { ...prev, status: "active", sort: "newest", page: 1 }
-                          : { ...prev, status: "sold", sort: "sold_desc", page: 1 }
-                      )
+                      setFilters((prev) => ({
+                        ...prev,
+                        status: prev.status === "sold" ? "active" : "sold",
+                        sort: prev.sort === "sold_desc" ? "newest" : prev.sort,
+                        page: 1
+                      }))
                     }
                   >
-                    Parduoti automobiliai
+                    {filters.status === "sold" ? "✓ Parduoti automobiliai (tik parduoti)" : "Parduoti automobiliai"}
                   </button>
                 </div>
+
                 <button
                   type="button"
                   className="secondary"
@@ -2217,6 +2206,32 @@ export default function App() {
                 >
                   Išvalyti filtrus
                 </button>
+              </div>
+
+              <div className="sort-bar" role="group" aria-label="Rikiavimo pasirinkimas">
+                <span className="sort-bar__title">Rikiavimas:</span>
+                <div className="sort-pills">
+                  {SORT_PRESETS.map((preset) => {
+                    const active = filters.sort === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`sort-pill ${active ? "sort-pill--active" : "secondary"}`}
+                        aria-pressed={active}
+                        onClick={() =>
+                          setFilters((prev) => ({
+                            ...prev,
+                            sort: preset.id,
+                            page: 1
+                          }))
+                        }
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div style={{ marginTop: 10 }}>

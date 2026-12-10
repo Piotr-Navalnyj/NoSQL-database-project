@@ -425,14 +425,32 @@ app.get("/api/listings", async (req, res) => {
       });
 
       const ids = esRes.hits.hits.map((h) => oid(h._id));
+      const mongoStatusFilter =
+        status === "all"
+          ? { $in: ["active", "sold"] }
+          : status === "sold"
+            ? "sold"
+            : "active";
+
       const docs = ids.length
-        ? await db.collection("listings").find({ _id: { $in: ids } }).toArray()
+        ? await db.collection("listings").find({ _id: { $in: ids }, status: mongoStatusFilter }).toArray()
         : [];
       const docMap = new Map(docs.map((d) => [d._id.toString(), d]));
       const ordered = ids.map((id) => docMap.get(id.toString())).filter(Boolean);
-      const total = typeof esRes.hits.total === "number" ? esRes.hits.total : esRes.hits.total.value;
+      const total =
+        status === "sold"
+          ? ordered.length
+          : typeof esRes.hits.total === "number"
+            ? esRes.hits.total
+            : esRes.hits.total.value;
 
-      return { total, page: p, pageSize: size, pages: Math.ceil(total / size), items: ordered };
+      return {
+        total,
+        page: p,
+        pageSize: size,
+        pages: Math.max(1, Math.ceil(total / size)),
+        items: ordered
+      };
     });
 
     let favoriteIds = [];
