@@ -1,0 +1,893 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Autoportalas API",
+    "version": "1.1.0",
+    "description": "Automobilių skelbimų portalo REST API. Prisijungimo žetonas perduodamas x-session-token antrašte."
+  },
+  "servers": [
+    { "url": "http://localhost:3000" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sessionToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-session-token"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string" }
+        }
+      },
+      "User": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "firstName": { "type": "string" },
+          "lastName": { "type": "string" },
+          "email": { "type": "string", "format": "email" },
+          "phone": { "type": "string" },
+          "city": { "type": "string" },
+          "capabilities": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["buyer", "seller", "admin"] }
+          },
+          "role": { "type": "string", "enum": ["user", "seller", "admin"], "description": "Suderinamumui su senesniais MongoDB duomenimis." },
+          "sellerType": { "type": "string", "enum": ["private", "company"] },
+          "companyName": { "type": "string" },
+          "status": { "type": "string", "enum": ["active", "blocked"] },
+          "ratingAvg": { "type": "number" },
+          "ratingCount": { "type": "integer" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "lastLoginAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "RegistrationRequest": {
+        "type": "object",
+        "required": ["firstName", "lastName", "email", "password"],
+        "properties": {
+          "firstName": { "type": "string", "minLength": 1, "maxLength": 60 },
+          "lastName": { "type": "string", "minLength": 1, "maxLength": 60 },
+          "email": { "type": "string", "format": "email" },
+          "password": { "type": "string", "minLength": 8, "format": "password" },
+          "phone": { "type": "string" },
+          "city": { "type": "string" },
+          "capabilities": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["buyer", "seller"] },
+            "description": "Registracija negali suteikti administratoriaus teisių."
+          },
+          "role": { "type": "string", "enum": ["buyer", "seller"] },
+          "sellerType": { "type": "string", "enum": ["private", "company"] },
+          "companyName": { "type": "string" }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string", "format": "email" },
+          "password": { "type": "string", "format": "password" }
+        }
+      },
+      "SessionResponse": {
+        "type": "object",
+        "required": ["token", "user"],
+        "properties": {
+          "token": { "type": "string" },
+          "user": { "$ref": "#/components/schemas/User" }
+        }
+      },
+      "Image": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "url": { "type": "string", "format": "uri" },
+          "isMain": { "type": "boolean" },
+          "order": { "type": "integer" }
+        }
+      },
+      "Listing": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "sellerId": { "type": "string" },
+          "title": { "type": "string" },
+          "make": { "type": "string" },
+          "model": { "type": "string" },
+          "year": { "type": "integer" },
+          "price": { "type": "number" },
+          "currency": { "type": "string", "enum": ["EUR"] },
+          "mileage": { "type": "integer" },
+          "fuel": { "type": "string", "enum": ["petrol", "diesel", "hybrid", "electric", "lpg"] },
+          "gearbox": { "type": "string", "enum": ["manual", "automatic"] },
+          "bodyType": { "type": "string" },
+          "drivetrain": { "type": "string" },
+          "description": { "type": "string" },
+          "images": { "type": "array", "items": { "$ref": "#/components/schemas/Image" } },
+          "location": {
+            "type": "object",
+            "properties": { "city": { "type": "string" } }
+          },
+          "status": { "type": "string", "enum": ["active", "sold", "hidden", "expired", "removed"] },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "viewsCount": { "type": "integer" },
+          "favoritesCount": { "type": "integer" },
+          "similarity": { "type": "number", "description": "Reitingo reikšmė, pateikiama panašių skelbimų rezultate." },
+          "priceHistory": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "price": { "type": "number" },
+                "changedAt": { "type": "string", "format": "date-time" }
+              }
+            }
+          }
+        }
+      },
+      "ListingCreate": {
+        "type": "object",
+        "required": ["make", "model", "year", "price", "mileage", "fuel", "gearbox", "bodyType"],
+        "properties": {
+          "title": { "type": "string" },
+          "make": { "type": "string" },
+          "model": { "type": "string" },
+          "year": { "type": "integer", "minimum": 1950, "maximum": 2100 },
+          "price": { "type": "number", "minimum": 0 },
+          "mileage": { "type": "integer", "minimum": 0 },
+          "fuel": { "type": "string", "enum": ["petrol", "diesel", "hybrid", "electric", "lpg"] },
+          "gearbox": { "type": "string", "enum": ["manual", "automatic"] },
+          "bodyType": { "type": "string" },
+          "city": { "type": "string" },
+          "description": { "type": "string", "maxLength": 5000 },
+          "images": { "type": "array", "items": { "type": "string", "format": "uri" } }
+        }
+      },
+      "ListingPatch": {
+        "type": "object",
+        "description": "Visi laukai neprivalomi; atnaujinami tik pateikti laukai.",
+        "properties": {
+          "title": { "type": "string" },
+          "year": { "type": "integer", "minimum": 1950, "maximum": 2100 },
+          "price": { "type": "number", "minimum": 0 },
+          "mileage": { "type": "integer", "minimum": 0 },
+          "fuel": { "type": "string", "enum": ["petrol", "diesel", "hybrid", "electric", "lpg"] },
+          "gearbox": { "type": "string", "enum": ["manual", "automatic"] },
+          "bodyType": { "type": "string" },
+          "city": { "type": "string" },
+          "description": { "type": "string", "maxLength": 5000 },
+          "color": { "type": "string" }
+        }
+      },
+      "ListingPage": {
+        "type": "object",
+        "properties": {
+          "cache": { "type": "string", "enum": ["mongodb", "redis-cache"] },
+          "total": { "type": "integer" },
+          "page": { "type": "integer" },
+          "pageSize": { "type": "integer" },
+          "pages": { "type": "integer" },
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Listing" } }
+        }
+      },
+      "MessageRequest": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": { "type": "string", "minLength": 1, "maxLength": 4000 }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "conversationId": { "type": "string" },
+          "senderId": { "type": "string" },
+          "text": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "readAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Conversation": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "listingId": { "type": "string" },
+          "buyerId": { "type": "string" },
+          "sellerId": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "lastMessageAt": { "type": "string", "format": "date-time" },
+          "lastMessageText": { "type": "string" },
+          "lastSenderId": { "type": "string" },
+          "listing": { "$ref": "#/components/schemas/Listing" }
+        }
+      },
+      "ConversationCreated": {
+        "type": "object",
+        "properties": { "conversationId": { "type": "string" } }
+      },
+      "Favorite": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "userId": { "type": "string" },
+          "listingId": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "listing": { "$ref": "#/components/schemas/Listing" }
+        }
+      },
+      "ReviewRequest": {
+        "type": "object",
+        "required": ["rating"],
+        "properties": {
+          "rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "text": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "SavedSearchRequest": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "maxLength": 100 },
+          "filters": { "type": "object" }
+        }
+      },
+      "SavedSearch": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "name": { "type": "string" },
+          "filters": { "type": "object" },
+          "notify": { "type": "boolean" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "lastCheckedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "type": { "type": "string", "enum": ["new_message", "saved_search_match", "listing_expiring", "report_resolved"] },
+          "data": { "type": "object" },
+          "isRead": { "type": "boolean" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "Report": {
+        "type": "object",
+        "properties": {
+          "_id": { "type": "string" },
+          "listingId": { "type": "string" },
+          "reporterId": { "type": "string" },
+          "reason": { "type": "string", "enum": ["scam", "fake_photos", "wrong_info", "duplicate", "prohibited", "other"] },
+          "description": { "type": "string" },
+          "status": { "type": "string", "enum": ["open", "in_review", "resolved", "rejected"] },
+          "decision": { "type": "string", "enum": ["listing_hidden", "user_blocked", "no_action"] },
+          "adminNote": { "type": "string" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "resolvedAt": { "type": "string", "format": "date-time" },
+          "listing": { "$ref": "#/components/schemas/Listing" }
+        }
+      },
+      "AnalyticsOverview": {
+        "type": "object",
+        "properties": {
+          "cache": { "type": "string", "enum": ["mongodb", "redis-cache"] },
+          "topMakes": { "type": "array", "items": { "type": "object", "properties": { "_id": { "type": "string" }, "views": { "type": "integer" }, "phoneClicks": { "type": "integer" } } } },
+          "avgPriceByMake": { "type": "array", "items": { "type": "object", "properties": { "_id": { "type": "string" }, "listings": { "type": "integer" }, "avgPrice": { "type": "number" }, "minPrice": { "type": "number" }, "maxPrice": { "type": "number" } } } },
+          "listingsPerPeriod": { "type": "array", "items": { "type": "object", "properties": { "_id": { "type": "string" }, "listings": { "type": "integer" } } } },
+          "viewsPerPeriod": { "type": "array", "items": { "type": "object", "properties": { "_id": { "type": "string" }, "views": { "type": "integer" } } } },
+          "viewToFavoriteRate": { "type": "object", "properties": { "views": { "type": "integer" }, "favoritesAdded": { "type": "integer" }, "favoriteRatePct": { "type": "number" } } },
+          "searchFilterActivity": { "type": "array", "items": { "type": "object", "properties": { "filterKey": { "type": "string" }, "filterValue": { "type": "string" }, "uses": { "type": "integer" }, "avgResults": { "type": "number" }, "zeroResultSearches": { "type": "integer" } } } },
+          "priceStatsByMakeModel": { "type": "array", "items": { "type": "object" } },
+          "recentPriceDrops": { "type": "array", "items": { "type": "object" } },
+          "marketAndSellerSegments": { "type": "object", "properties": { "bySellerType": { "type": "array", "items": { "type": "object" } }, "byMarketSegment": { "type": "array", "items": { "type": "object" } } } },
+          "userActivityPerPeriod": { "type": "object", "properties": { "registrations": { "type": "array", "items": { "type": "object" } }, "logins": { "type": "array", "items": { "type": "object" } }, "actions": { "type": "array", "items": { "type": "object" } } } }
+        }
+      },
+      "ReportRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": ["scam", "fake_photos", "wrong_info", "duplicate", "prohibited", "other"]
+          },
+          "description": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "ReportDecision": {
+        "type": "object",
+        "required": ["decision"],
+        "properties": {
+          "decision": { "type": "string", "enum": ["listing_hidden", "user_blocked", "no_action"] },
+          "adminNote": { "type": "string" }
+        }
+      }
+    }
+  },
+  "security": [
+    { "sessionToken": [] }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Patikrinti MongoDB, Redis ir Elasticsearch būseną",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Priklausomybių būsenos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "type": "string" },
+                    "mongo": { "type": "boolean" },
+                    "redis": { "type": "boolean" },
+                    "elasticsearch": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/register": {
+      "post": {
+        "summary": "Užregistruoti vartotoją ir pradėti sesiją",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RegistrationRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Vartotojas sukurtas; grąžinamas sesijos žetonas",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SessionResponse" }
+              }
+            }
+          },
+          "400": { "description": "Netinkami registracijos duomenys" },
+          "403": { "description": "Registracija negali suteikti administratoriaus teisių" },
+          "409": { "description": "El. paštas jau užregistruotas" }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "summary": "Prisijungti ir gauti sesijos žetoną",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LoginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sesijos žetonas ir vartotojas",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SessionResponse" }
+              }
+            }
+          },
+          "400": { "description": "Trūksta prisijungimo duomenų" },
+          "401": { "description": "Neteisingas el. paštas arba slaptažodis" },
+          "403": { "description": "Vartotojas užblokuotas" }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Baigti sesiją",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Sesija ištrinta",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "summary": "Gauti prisijungusio vartotojo duomenis",
+        "responses": {
+          "200": {
+            "description": "Vartotojas be slaptažodžio hešo",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/users": {
+      "get": {
+        "summary": "Administratoriui gauti iki 100 vartotojų",
+        "description": "Prieiga suteikiama tik administratoriaus paskyrai.",
+        "responses": {
+          "200": {
+            "description": "Vartotojų sąrašas be slaptažodžių hešų",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/User" } }
+              }
+            }
+          },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Reikalingos administratoriaus teisės" }
+        }
+      }
+    },
+    "/api/listings": {
+      "get": {
+        "summary": "Ieškoti ir filtruoti skelbimus per Elasticsearch",
+        "security": [],
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "make", "in": "query", "schema": { "type": "string" } },
+          { "name": "model", "in": "query", "schema": { "type": "string" } },
+          { "name": "fuel", "in": "query", "description": "Vienas arba kableliais atskirti tipai", "schema": { "type": "string" } },
+          { "name": "gearbox", "in": "query", "schema": { "type": "string" } },
+          { "name": "bodyType", "in": "query", "schema": { "type": "string" } },
+          { "name": "city", "in": "query", "schema": { "type": "string" } },
+          { "name": "priceMin", "in": "query", "schema": { "type": "number" } },
+          { "name": "priceMax", "in": "query", "schema": { "type": "number" } },
+          { "name": "yearMin", "in": "query", "schema": { "type": "integer" } },
+          { "name": "yearMax", "in": "query", "schema": { "type": "integer" } },
+          { "name": "mileageMax", "in": "query", "schema": { "type": "integer" } },
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["newest", "oldest", "price_asc", "price_desc", "year_desc", "year_asc", "mileage_asc", "relevance"], "default": "newest" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "minimum": 1, "default": 1 } },
+          { "name": "pageSize", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 50, "default": 9 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Puslapiuotas skelbimų sąrašas; cache nurodo rezultatų šaltinį",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ListingPage" } } }
+          },
+          "500": { "description": "Paieškos paslaugos klaida" }
+        }
+      },
+      "post": {
+        "summary": "Sukurti skelbimą (pardavėjui)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ListingCreate" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Sukurtas skelbimas",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Listing" } } }
+          },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Reikalingos pardavėjo teisės" }
+        }
+      }
+    },
+    "/api/users/me/listings": {
+      "get": {
+        "summary": "Gauti savo skelbimus",
+        "responses": {
+          "200": {
+            "description": "Vartotojo skelbimai",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Listing" } }
+              }
+            }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/listings/{id}": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "get": {
+        "summary": "Gauti skelbimo informaciją ir pardavėją",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Skelbimas ir vieši pardavėjo duomenys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "listing": { "$ref": "#/components/schemas/Listing" },
+                    "seller": { "$ref": "#/components/schemas/User" }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "Skelbimas nerastas" }
+        }
+      },
+      "patch": {
+        "summary": "Redaguoti savo skelbimą (arba administratoriaus teisėmis)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ListingPatch" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Atnaujintas skelbimas",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Listing" } } }
+          },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Nepakanka teisių" },
+          "404": { "description": "Skelbimas nerastas" }
+        }
+      },
+      "delete": {
+        "summary": "Pašalinti savo skelbimą (soft delete)",
+        "responses": {
+          "200": {
+            "description": "Skelbimas pažymėtas pašalintu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "listing": { "$ref": "#/components/schemas/Listing" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Nepakanka teisių" },
+          "404": { "description": "Skelbimas nerastas" }
+        }
+      }
+    },
+    "/api/listings/{id}/sold": {
+      "post": {
+        "summary": "Pažymėti savo skelbimą parduotu",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Atnaujintas skelbimas", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Listing" } } } },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Skelbimas nerastas" }
+        }
+      }
+    },
+    "/api/listings/{id}/renew": {
+      "post": {
+        "summary": "Pratęsti savo skelbimo galiojimą",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Pratęstas skelbimas", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Listing" } } } },
+          "400": { "description": "Skelbimo pratęsti negalima arba pasiektas limitas" },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Skelbimas nerastas" }
+        }
+      }
+    },
+    "/api/listings/{id}/phone-click": {
+      "post": {
+        "summary": "Užregistruoti telefono parodymą ir gauti pardavėjo numerį",
+        "security": [],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Pardavėjo telefono numeris" },
+          "404": { "description": "Skelbimas nerastas" }
+        }
+      }
+    },
+    "/api/listings/{id}/similar": {
+      "get": {
+        "summary": "Gauti panašius aktyvius skelbimus",
+        "security": [],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Iki keturių panašių skelbimų; cache nurodo rezultatų šaltinį",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "cache": { "type": "string" }, "items": { "type": "array", "items": { "$ref": "#/components/schemas/Listing" } } } } } }
+          },
+          "400": { "description": "Netinkamas skelbimo ID" }
+        }
+      }
+    },
+    "/api/favorites": {
+      "get": {
+        "summary": "Gauti savo mėgstamiausius skelbimus",
+        "responses": {
+          "200": {
+            "description": "Mėgstamiausi su skelbimų dokumentais",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Favorite" } } } }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/favorites/{listingId}": {
+      "parameters": [
+        { "name": "listingId", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "post": {
+        "summary": "Pridėti skelbimą prie mėgstamiausių",
+        "responses": {
+          "201": { "description": "Skelbimas pridėtas", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } } } } },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Skelbimas neaktyvus" },
+          "409": { "description": "Skelbimas jau pridėtas" }
+        }
+      },
+      "delete": {
+        "summary": "Pašalinti skelbimą iš mėgstamiausių",
+        "responses": {
+          "200": { "description": "Pašalinimo rezultatas", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } } } } },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/conversations": {
+      "get": {
+        "summary": "Gauti savo pokalbius",
+        "responses": {
+          "200": {
+            "description": "Pokalbiai su skelbimų informacija",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Conversation" } } } }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/conversations/{id}/messages": {
+      "get": {
+        "summary": "Gauti pokalbio žinutes",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Pokalbio žinutės", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Message" } } } } },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Vartotojas nėra pokalbio dalyvis" },
+          "404": { "description": "Pokalbis nerastas" }
+        }
+      }
+    },
+    "/api/listings/{id}/messages": {
+      "post": {
+        "summary": "Išsiųsti žinutę skelbimo pardavėjui",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MessageRequest" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Žinutė išsiųsta; grąžinamas pokalbio ID",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConversationCreated" } } }
+          },
+          "400": { "description": "Netinkama žinutė arba negalima rašyti sau" },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Skelbimas nerastas" }
+        }
+      }
+    },
+    "/api/sellers/{id}": {
+      "get": {
+        "summary": "Gauti viešą pardavėjo profilį, aktyvius skelbimus ir atsiliepimus",
+        "security": [],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Vieši pardavėjo duomenys, aktyvūs skelbimai ir atsiliepimai",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cache": { "type": "string", "enum": ["mongodb", "redis-cache"] },
+                    "seller": { "$ref": "#/components/schemas/User" },
+                    "listings": { "type": "array", "items": { "$ref": "#/components/schemas/Listing" } },
+                    "reviews": { "type": "array", "items": { "type": "object" } }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "Pardavėjas nerastas" }
+        }
+      }
+    },
+    "/api/sellers/{id}/reviews": {
+      "post": {
+        "summary": "Įvertinti pardavėją po susirašinėjimo",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Atsiliepimas pateiktas", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } } } } },
+          "400": { "description": "Netinkamas atsiliepimas arba bandoma vertinti save" },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Reikalingas pokalbis su pardavėju" },
+          "409": { "description": "Pardavėjas jau įvertintas" }
+        }
+      }
+    },
+    "/api/saved-searches": {
+      "get": {
+        "summary": "Gauti savo išsaugotas paieškas",
+        "responses": {
+          "200": {
+            "description": "Išsaugotų paieškų sąrašas",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/SavedSearch" } } } }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      },
+      "post": {
+        "summary": "Išsaugoti paiešką",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SavedSearchRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Paieška išsaugota", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SavedSearch" } } } },
+          "400": { "description": "Netinkami paieškos duomenys" },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/notifications": {
+      "get": {
+        "summary": "Gauti savo pranešimus",
+        "responses": {
+          "200": {
+            "description": "Pranešimų sąrašas",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Notification" } } } }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/notifications/{id}/read": {
+      "patch": {
+        "summary": "Pažymėti pranešimą perskaitytu",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Atnaujinta skaitymo būsena", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } } } } },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/analytics/overview": {
+      "get": {
+        "summary": "Gauti analitikos apžvalgą",
+        "security": [],
+        "parameters": [
+          { "name": "unit", "in": "query", "schema": { "type": "string", "enum": ["day", "week", "month"], "default": "day" } },
+          { "name": "days", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 365, "default": 30 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rinkos, skelbimų, įvykių ir vartotojų agregatai",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalyticsOverview" } } }
+          },
+          "500": { "description": "Analitikos skaičiavimo klaida" }
+        }
+      }
+    },
+    "/api/users/me/archive": {
+      "get": {
+        "summary": "Atsisiųsti savo duomenų archyvą",
+        "responses": {
+          "200": {
+            "description": "Vartotojas, skelbimai, pokalbiai, žinutės, atsiliepimai ir mėgstamiausi",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "exportedAt": { "type": "string", "format": "date-time" },
+                    "user": { "$ref": "#/components/schemas/User" },
+                    "listings": { "type": "array", "items": { "$ref": "#/components/schemas/Listing" } },
+                    "conversations": { "type": "array", "items": { "$ref": "#/components/schemas/Conversation" } },
+                    "messages": { "type": "array", "items": { "$ref": "#/components/schemas/Message" } },
+                    "reviewsWritten": { "type": "array", "items": { "type": "object" } },
+                    "reviewsReceived": { "type": "array", "items": { "type": "object" } },
+                    "favorites": { "type": "array", "items": { "$ref": "#/components/schemas/Favorite" } }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/listings/{id}/report": {
+      "post": {
+        "summary": "Pranešti apie skelbimą",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReportRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Skundas užregistruotas", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } } } } },
+          "401": { "description": "Neprisijungta" },
+          "409": { "description": "Skundas jau pateiktas" }
+        }
+      }
+    },
+    "/api/admin/reports": {
+      "get": {
+        "summary": "Gauti skundus administratoriui",
+        "responses": {
+          "200": {
+            "description": "Skundų sąrašas su skelbimų duomenimis",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Report" } } } }
+          },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Reikalingos administratoriaus teisės" }
+        }
+      }
+    },
+    "/api/admin/reports/{id}/resolve": {
+      "post": {
+        "summary": "Išnagrinėti skundą",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReportDecision" } } }
+        },
+        "responses": {
+          "200": { "description": "Skundas išnagrinėtas", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } } } } },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Reikalingos administratoriaus teisės" },
+          "404": { "description": "Skundas nerastas" }
+        }
+      }
+    }
+  }
+}

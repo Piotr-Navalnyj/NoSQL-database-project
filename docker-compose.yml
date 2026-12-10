@@ -2,10 +2,11 @@
 #
 # Paleidimas:    docker compose up -d
 # Sustabdymas:   docker compose down
-# Pilnas valymas (ištrina duomenis, kitą kartą Mongo vėl užpildomas testiniais
-# duomenimis iš database/mongo/autoportalas.js):   docker compose down -v
+# Pilnas valymas (ištrina duomenis, kitą kartą duomenys sukuriami iš naujo):
+#   docker compose down -v
 #
-# Tik vietiniam vystymui: autentifikacija išjungta, slaptažodžių nėra.
+# Vietiniam demonstravimui. MongoDB ir Elasticsearch autentifikacija išjungta;
+# aplikacijos vartotojų prisijungimas veikia.
 
 services:
 
@@ -91,6 +92,7 @@ services:
       - MONGO_URL=mongodb://mongo:27017/autoportalas
       - REDIS_URL=redis://redis:6379
       - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - SEED_DEMO_DATA=true
     depends_on:
       mongo:
         condition: service_healthy

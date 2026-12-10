@@ -8,8 +8,10 @@ import {
   redis,
   elastic,
   initConnections,
+  syncAllListingsToElastic,
   syncListingToElastic
 } from "./db.js";
+import { seedDemoData } from "./demo-seed.js";
 import {
   cacheKeys,
   cached,
@@ -195,8 +197,6 @@ async function attachUser(req, _res, next) {
       if (uid && ObjectId.isValid(uid)) {
         req.currentUser = await db.collection("users").findOne({ _id: oid(uid) });
       }
-    } else if (req.headers["x-user-id"] && ObjectId.isValid(req.headers["x-user-id"])) {
-      req.currentUser = await db.collection("users").findOne({ _id: oid(req.headers["x-user-id"]) });
     }
   } catch (e) {
     console.error("Sesijos klaida:", e.message);
@@ -237,8 +237,12 @@ app.get("/api/auth/me", requireAuth, (req, res) => {
   res.json(safeUser);
 });
 
-app.get("/api/users", async (_req, res) => {
-  const users = await db.collection("users").find({}, { projection: { passwordHash: 0 } }).toArray();
+app.get("/api/users", requireAuth, requireAdmin, async (_req, res) => {
+  const users = await db.collection("users")
+    .find({}, { projection: { passwordHash: 0 } })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .toArray();
   res.json(users);
 });
 
@@ -257,20 +261,40 @@ app.post("/api/auth/register", async (req, res) => {
       companyName
     } = req.body;
 
-    const resolvedCaps = Array.isArray(capabilities) && capabilities.length
-      ? [...new Set(capabilities)]
+    if (
+      typeof firstName !== "string" || !firstName.trim() ||
+      typeof lastName !== "string" || !lastName.trim() ||
+      typeof email !== "string" || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim()) ||
+      typeof password !== "string" || password.length < 8
+    ) {
+      return res.status(400).json({ error: "Nurodykite vardą, pavardę, galiojantį el. paštą ir bent 8 simbolių slaptažodį" });
+    }
+
+    if (capabilities !== undefined && !Array.isArray(capabilities)) {
+      return res.status(400).json({ error: "Vartotojo teisės turi būti pateiktos sąrašu" });
+    }
+    const requestedCaps = Array.isArray(capabilities) && capabilities.length
+      ? capabilities
       : role
         ? [role]
         : ["buyer", "seller"];
+    if (requestedCaps.includes("admin") || role === "admin") {
+      return res.status(403).json({ error: "Administratoriaus teisės registracijos metu nesuteikiamos" });
+    }
+    if (requestedCaps.some((cap) => !["buyer", "seller"].includes(cap))) {
+      return res.status(400).json({ error: "Leidžiamos tik pirkėjo ir pardavėjo teisės" });
+    }
+    const resolvedCaps = [...new Set(requestedCaps)];
 
-    const passwordHash = await bcrypt.hash(password || "Slaptazodis123", 10);
+    const passwordHash = await bcrypt.hash(password, 10);
     const hasSeller = resolvedCaps.includes("seller");
 
     const doc = {
-      firstName,
-      lastName,
-      email: (email || "").toLowerCase(),
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      email: email.trim().toLowerCase(),
       passwordHash,
+      role: hasSeller ? "seller" : "user",
       ...(phone ? { phone } : {}),
       ...(city ? { city } : {}),
       capabilities: resolvedCaps,
@@ -282,22 +306,30 @@ app.post("/api/auth/register", async (req, res) => {
     };
 
     const r = await db.collection("users").insertOne(doc);
+    const token = uuidv4();
+    await redis.setEx(`session:${token}`, 86400, r.insertedId.toString());
     const { passwordHash: _ignored, ...safeUser } = doc;
-    res.status(201).json({ _id: r.insertedId, ...safeUser });
+    res.status(201).json({ token, user: { _id: r.insertedId, ...safeUser } });
   } catch (e) {
+    if (e.code === 11000) return res.status(409).json({ error: "El. pašto adresas jau užregistruotas" });
     res.status(400).json({ error: e.message });
   }
 });
 
 app.post("/api/auth/login", async (req, res) => {
   const { email, password } = req.body;
-  const user = await db.collection("users").findOne({ email: (email || "").toLowerCase() });
-  if (!user) return res.status(404).json({ error: "Vartotojas nerastas" });
+  if (typeof email !== "string" || typeof password !== "string") {
+    return res.status(400).json({ error: "Nurodykite el. paštą ir slaptažodį" });
+  }
+  const user = await db.collection("users").findOne({ email: email.trim().toLowerCase() });
+  if (!user) return res.status(401).json({ error: "Neteisingas el. paštas arba slaptažodis" });
   if (user.status === "blocked") return res.status(403).json({ error: "Vartotojas užblokuotas" });
 
-  if (password && user.passwordHash?.startsWith("$2")) {
-    const valid = await bcrypt.compare(password, user.passwordHash);
-    if (!valid) return res.status(401).json({ error: "Neteisingas slaptažodis" });
+  const valid = user.passwordHash?.startsWith("$2")
+    ? await bcrypt.compare(password, user.passwordHash)
+    : false;
+  if (!valid) {
+    return res.status(401).json({ error: "Neteisingas el. paštas arba slaptažodis" });
   }
 
   await db.collection("users").updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
@@ -1454,7 +1486,11 @@ app.post("/api/admin/reports/:id/resolve", requireAdmin, async (req, res) => {
 });
 
 initConnections()
-  .then(() => {
+  .then(async () => {
+    if (process.env.SEED_DEMO_DATA === "true") {
+      await seedDemoData();
+      await syncAllListingsToElastic();
+    }
     app.listen(PORT, () => console.log(`Autoportalas API veikia: http://localhost:${PORT}`));
   })
   .catch((err) => {
