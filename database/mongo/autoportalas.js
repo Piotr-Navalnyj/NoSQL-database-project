@@ -117,10 +117,10 @@ db.createCollection("listings", {
       price: { bsonType: "number", minimum: 0 }, // kaina
       currency: { enum: ["EUR"] }, // valiuta
       mileage: { bsonType: "number", minimum: 0 }, // rida (km)
-      fuel: { bsonType: FUELS }, // kuro tipas
-      gearbox: { bsonType: GEARBOXES }, // pavarų dėžė
-      bodyType: { bsonType: BODY_TYPES }, // kėbulo tipas
-      drivetrain: { bsonType: DRIVETRAINS }, // varantieji ratai
+      fuel: { bsonType: "string", enum: FUELS }, // kuro tipas
+      gearbox: { bsonType: "string", enum: GEARBOXES }, // pavarų dėžė
+      bodyType: { bsonType: "string", enum: BODY_TYPES }, // kėbulo tipas
+      drivetrain: { bsonType: "string", enum: DRIVETRAINS }, // varantieji ratai
       vin: { bsonType: "string", minLength: 5, maxLength: 30 }, // kėbulo (VIN) numeris
       motUntil: { bsonType: ["date", "null"] }, // techninės apžiūros galiojimo data
       firstRegCountry: { bsonType: "string" }, // pirmosios registracijos šalis

@@ -1,0 +1,157 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Autoportalas API",
+    "version": "1.0.0",
+    "description": "Automobilių skelbimų portalo REST API."
+  },
+  "servers": [
+    { "url": "http://localhost:3000" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sessionToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-session-token"
+      }
+    }
+  },
+  "security": [
+    { "sessionToken": [] }
+  ],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Patikrinti duomenų bazių ir paslaugų būseną",
+        "security": [],
+        "responses": {
+          "200": { "description": "MongoDB, Redis ir Elasticsearch būsenos" }
+        }
+      }
+    },
+    "/api/auth/register": {
+      "post": {
+        "summary": "Užregistruoti vartotoją",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object" } } }
+        },
+        "responses": { "201": { "description": "Vartotojas sukurtas" } }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "summary": "Prisijungti ir gauti sesijos žetoną",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object" } } }
+        },
+        "responses": { "200": { "description": "Sesijos žetonas ir vartotojas" } }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Baigti sesiją",
+        "responses": { "200": { "description": "Sesija ištrinta" } }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "summary": "Gauti dabartinį vartotoją",
+        "responses": { "200": { "description": "Vartotojo duomenys" } }
+      }
+    },
+    "/api/listings": {
+      "get": {
+        "summary": "Ieškoti ir filtruoti skelbimus",
+        "security": [],
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "make", "in": "query", "schema": { "type": "string" } },
+          { "name": "model", "in": "query", "schema": { "type": "string" } },
+          { "name": "priceMin", "in": "query", "schema": { "type": "number" } },
+          { "name": "priceMax", "in": "query", "schema": { "type": "number" } },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "pageSize", "in": "query", "schema": { "type": "integer", "default": 9 } }
+        ],
+        "responses": { "200": { "description": "Skelbimų puslapis" } }
+      },
+      "post": {
+        "summary": "Sukurti skelbimą",
+        "responses": { "201": { "description": "Skelbimas sukurtas" } }
+      }
+    },
+    "/api/listings/{id}": {
+      "get": {
+        "summary": "Gauti skelbimo detales",
+        "security": [],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Skelbimo duomenys" }, "404": { "description": "Nerasta" } }
+      },
+      "patch": {
+        "summary": "Redaguoti skelbimą",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Skelbimas atnaujintas" } }
+      },
+      "delete": {
+        "summary": "Pašalinti skelbimą",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Skelbimas pašalintas" } }
+      }
+    },
+    "/api/favorites": {
+      "get": {
+        "summary": "Gauti mėgstamiausius skelbimus",
+        "responses": { "200": { "description": "Mėgstamiausių sąrašas" } }
+      },
+      "post": {
+        "summary": "Pridėti skelbimą į mėgstamiausius",
+        "responses": { "201": { "description": "Pridėta" } }
+      }
+    },
+    "/api/conversations": {
+      "get": {
+        "summary": "Gauti vartotojo pokalbius",
+        "responses": { "200": { "description": "Pokalbių sąrašas" } }
+      },
+      "post": {
+        "summary": "Sukurti arba gauti pokalbį su pardavėju",
+        "responses": { "200": { "description": "Pokalbis" }, "201": { "description": "Pokalbis sukurtas" } }
+      }
+    },
+    "/api/listings/{id}/report": {
+      "post": {
+        "summary": "Pateikti skundą dėl skelbimo",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "201": { "description": "Skundas pateiktas" } }
+      }
+    },
+    "/api/analytics/overview": {
+      "get": {
+        "summary": "Gauti analitikos apžvalgą",
+        "parameters": [
+          { "name": "unit", "in": "query", "schema": { "type": "string", "enum": ["day", "week", "month"] } },
+          { "name": "days", "in": "query", "schema": { "type": "integer", "default": 30 } }
+        ],
+        "responses": { "200": { "description": "Analitikos agregatai" } }
+      }
+    },
+    "/api/admin/reports": {
+      "get": {
+        "summary": "Gauti skundus administratoriui",
+        "responses": { "200": { "description": "Skundų sąrašas" } }
+      }
+    }
+  }
+}
