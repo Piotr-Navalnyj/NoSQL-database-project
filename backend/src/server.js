@@ -198,30 +198,32 @@ app.get("/api/listings", async (req, res) => {
       if (model) filter.push({ term: { model } });
       if (fuel) filter.push({ terms: { fuel: Array.isArray(fuel) ? fuel : String(fuel).split(",") } });
       if (gearbox) filter.push({ term: { gearbox } });
-      if (bodyType) filter.push({ term: { bodyType } });
+      if (bodyType) filter.push({ terms: { bodyType: Array.isArray(bodyType) ? bodyType : String(bodyType).split(",") } });
       if (city) filter.push({ term: { city } });
 
-      if (priceMin || priceMax) {
+      if (priceMin !== undefined && priceMin !== "" || priceMax !== undefined && priceMax !== "") {
         const range = {};
-        if (priceMin) range.gte = Number(priceMin);
-        if (priceMax) range.lte = Number(priceMax);
+        if (priceMin !== undefined && priceMin !== "") range.gte = Number(priceMin);
+        if (priceMax !== undefined && priceMax !== "") range.lte = Number(priceMax);
         filter.push({ range: { price: range } });
       }
-      if (yearMin || yearMax) {
+      if (yearMin !== undefined && yearMin !== "" || yearMax !== undefined && yearMax !== "") {
         const range = {};
-        if (yearMin) range.gte = Number(yearMin);
-        if (yearMax) range.lte = Number(yearMax);
+        if (yearMin !== undefined && yearMin !== "") range.gte = Number(yearMin);
+        if (yearMax !== undefined && yearMax !== "") range.lte = Number(yearMax);
         filter.push({ range: { year: range } });
       }
-      if (mileageMax) {
+      if (mileageMax !== undefined && mileageMax !== "") {
         filter.push({ range: { mileage: { lte: Number(mileageMax) } } });
       }
 
       const sortMap = {
         newest: [{ createdAt: "desc" }],
+        oldest: [{ createdAt: "asc" }],
         price_asc: [{ price: "asc" }],
         price_desc: [{ price: "desc" }],
         year_desc: [{ year: "desc" }],
+        year_asc: [{ year: "asc" }],
         mileage_asc: [{ mileage: "asc" }],
         relevance: ["_score", { createdAt: "desc" }]
       };

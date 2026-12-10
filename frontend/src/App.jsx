@@ -1,5 +1,38 @@
 import React, { useEffect, useState } from "react";
 
+const MODELS_BY_MAKE = {
+  Audi: ["A3", "A4", "A6", "Q5", "Q7"],
+  BMW: ["320d", "430i", "520d", "X5"],
+  Volkswagen: ["Golf", "Passat", "Tiguan", "Polo"],
+  Toyota: ["Corolla", "RAV4", "Camry", "Yaris"],
+  Tesla: ["Model 3", "Model Y", "Model S"],
+  Škoda: ["Octavia", "Superb", "Kodiaq"],
+  Opel: ["Astra", "Insignia", "Mokka"],
+  Ford: ["Focus", "Mondeo", "Kuga"],
+  Kia: ["Ceed", "Sportage", "Niro"]
+};
+
+const ALL_MODELS = [...new Set(Object.values(MODELS_BY_MAKE).flat())];
+
+const FUEL_LABELS = {
+  diesel: "Dyzelinas",
+  petrol: "Benzinas",
+  hybrid: "Hibridas",
+  electric: "Elektra",
+  lpg: "LPG / Dujos"
+};
+
+const BODY_LABELS = {
+  sedan: "Sedanas",
+  hatchback: "Hečbekas",
+  wagon: "Universalas",
+  suv: "Visureigis",
+  coupe: "Kupė",
+  convertible: "Kabrioletas",
+  minivan: "Mikroautobusas",
+  pickup: "Pikapas"
+};
+
 export default function App() {
   const [tab, setTab] = useState("browse");
   const [currentUser, setCurrentUser] = useState(null);
@@ -13,8 +46,20 @@ export default function App() {
   });
   const [actionError, setActionError] = useState("");
 
-  // Paieška
-  const [filters, setFilters] = useState({ q: "", make: "", fuel: "", priceMax: "", yearMin: "", sort: "newest", page: 1 });
+  // Paieška ir rikiavimas
+  const [filters, setFilters] = useState({
+    q: "",
+    make: "",
+    model: "",
+    yearMin: "",
+    yearMax: "",
+    priceMin: "",
+    priceMax: "",
+    fuel: "",
+    bodyType: "",
+    sort: "newest",
+    page: 1
+  });
   const [listingsData, setListingsData] = useState({ items: [], total: 0, pages: 1, cache: "" });
 
   // Detalus skelbimas
@@ -149,7 +194,9 @@ export default function App() {
 
   async function loadListings() {
     const params = new URLSearchParams();
-    Object.entries(filters).forEach(([k, v]) => { if (v) params.set(k, v); });
+    Object.entries(filters).forEach(([k, v]) => {
+      if (v !== "" && v !== undefined && v !== null) params.set(k, v);
+    });
     const data = await api(`/api/listings?${params.toString()}`);
     setListingsData(data);
   }
@@ -298,25 +345,18 @@ export default function App() {
           <input type="number" placeholder="Kaina €" value={car.price} onChange={(e) => setCar({ ...car, price: e.target.value })} required />
           <input type="number" placeholder="Rida km" value={car.mileage} onChange={(e) => setCar({ ...car, mileage: e.target.value })} required />
           <select value={car.fuel} onChange={(e) => setCar({ ...car, fuel: e.target.value })}>
-            <option value="diesel">Dyzelinas</option>
-            <option value="petrol">Benzinas</option>
-            <option value="hybrid">Hibridas</option>
-            <option value="electric">Elektra</option>
-            <option value="lpg">LPG / Dujos</option>
+            {Object.entries(FUEL_LABELS).map(([val, label]) => (
+              <option key={val} value={val}>{label}</option>
+            ))}
           </select>
           <select value={car.gearbox} onChange={(e) => setCar({ ...car, gearbox: e.target.value })}>
             <option value="automatic">Automatinė</option>
             <option value="manual">Mechaninė</option>
           </select>
           <select value={car.bodyType} onChange={(e) => setCar({ ...car, bodyType: e.target.value })}>
-            <option value="sedan">Sedanas</option>
-            <option value="hatchback">Hečbekas</option>
-            <option value="wagon">Universalas</option>
-            <option value="suv">Visureigis</option>
-            <option value="coupe">Kupė</option>
-            <option value="convertible">Kabrioletas</option>
-            <option value="minivan">Mikroautobusas</option>
-            <option value="pickup">Pikapas</option>
+            {Object.entries(BODY_LABELS).map(([val, label]) => (
+              <option key={val} value={val}>{label}</option>
+            ))}
           </select>
           <input placeholder="Miestas" value={car.city} onChange={(e) => setCar({ ...car, city: e.target.value })} />
         </div>
@@ -330,6 +370,10 @@ export default function App() {
       </>
     );
   }
+
+  const availableModels = filters.make && MODELS_BY_MAKE[filters.make]
+    ? MODELS_BY_MAKE[filters.make]
+    : ALL_MODELS;
 
   return (
     <div>
@@ -406,47 +450,145 @@ export default function App() {
         {detailError && <div className="card form-error" role="alert">{detailError}</div>}
         {loadingListing && <div className="card" role="status">Kraunamas skelbimas…</div>}
         {actionError && <div className="card form-error" role="alert">{actionError}</div>}
+
         {tab === "browse" && !selected && (
           <>
             <div className="card">
               <div className="filters">
-                <input placeholder="Paieška (pvz. audi, hibridas)..." value={filters.q}
-                  onChange={(e) => setFilters({ ...filters, q: e.target.value, page: 1 })} />
-                <select value={filters.make} onChange={(e) => setFilters({ ...filters, make: e.target.value, page: 1 })}>
-                  <option value="">Visos markės</option>
-                  {["Audi", "BMW", "Volkswagen", "Toyota", "Tesla", "Škoda", "Opel", "Ford", "Kia"].map((m) => (
+                <input
+                  placeholder="Paieška (pvz. audi, hibridas)..."
+                  value={filters.q}
+                  onChange={(e) => setFilters({ ...filters, q: e.target.value, page: 1 })}
+                />
+
+                <select
+                  value={filters.make}
+                  onChange={(e) => {
+                    const nextMake = e.target.value;
+                    const validModels = nextMake && MODELS_BY_MAKE[nextMake] ? MODELS_BY_MAKE[nextMake] : ALL_MODELS;
+                    const nextModel = filters.model && validModels.includes(filters.model) ? filters.model : "";
+                    setFilters({ ...filters, make: nextMake, model: nextModel, page: 1 });
+                  }}
+                >
+                  <option value="">Markė (visos)</option>
+                  {Object.keys(MODELS_BY_MAKE).map((m) => (
                     <option key={m} value={m}>{m}</option>
                   ))}
                 </select>
-                <select value={filters.fuel} onChange={(e) => setFilters({ ...filters, fuel: e.target.value, page: 1 })}>
-                  <option value="">Visas kuras</option>
-                  <option value="diesel">Dyzelinas</option>
-                  <option value="petrol">Benzinas</option>
-                  <option value="hybrid">Hibridas</option>
-                  <option value="electric">Elektra</option>
-                  <option value="lpg">LPG / Dujos</option>
+
+                <select
+                  value={filters.model}
+                  onChange={(e) => setFilters({ ...filters, model: e.target.value, page: 1 })}
+                >
+                  <option value="">Modelis (visi)</option>
+                  {availableModels.map((mod) => (
+                    <option key={mod} value={mod}>{mod}</option>
+                  ))}
                 </select>
-                <input type="number" placeholder="Kaina iki €" value={filters.priceMax}
-                  onChange={(e) => setFilters({ ...filters, priceMax: e.target.value, page: 1 })} />
-                <input type="number" placeholder="Metai nuo" value={filters.yearMin}
-                  onChange={(e) => setFilters({ ...filters, yearMin: e.target.value, page: 1 })} />
-                <select value={filters.sort} onChange={(e) => setFilters({ ...filters, sort: e.target.value })}>
-                  <option value="newest">Naujausi</option>
-                  <option value="price_asc">Pigiausi pirma</option>
-                  <option value="price_desc">Brangiausi pirma</option>
-                  <option value="year_desc">Naujausi pagal metus</option>
+
+                <input
+                  type="number"
+                  placeholder="Metai nuo"
+                  value={filters.yearMin}
+                  onChange={(e) => setFilters({ ...filters, yearMin: e.target.value, page: 1 })}
+                />
+
+                <input
+                  type="number"
+                  placeholder="Metai iki"
+                  value={filters.yearMax}
+                  onChange={(e) => setFilters({ ...filters, yearMax: e.target.value, page: 1 })}
+                />
+
+                <input
+                  type="number"
+                  placeholder="Kaina nuo €"
+                  value={filters.priceMin}
+                  onChange={(e) => setFilters({ ...filters, priceMin: e.target.value, page: 1 })}
+                />
+
+                <input
+                  type="number"
+                  placeholder="Kaina iki €"
+                  value={filters.priceMax}
+                  onChange={(e) => setFilters({ ...filters, priceMax: e.target.value, page: 1 })}
+                />
+
+                <select
+                  value={filters.fuel}
+                  onChange={(e) => setFilters({ ...filters, fuel: e.target.value, page: 1 })}
+                >
+                  <option value="">Kuro tipas (visas)</option>
+                  {Object.entries(FUEL_LABELS).map(([val, label]) => (
+                    <option key={val} value={val}>{label}</option>
+                  ))}
+                </select>
+
+                <select
+                  value={filters.bodyType}
+                  onChange={(e) => setFilters({ ...filters, bodyType: e.target.value, page: 1 })}
+                >
+                  <option value="">Kėbulo tipas (visas)</option>
+                  {Object.entries(BODY_LABELS).map(([val, label]) => (
+                    <option key={val} value={val}>{label}</option>
+                  ))}
                 </select>
               </div>
-              <div style={{ marginTop: 10 }}>
-                <span className="badge">Rasta: {listingsData.total}</span>
-                {listingsData.cache && <span className="badge cache">Šaltinis: {listingsData.cache}</span>}
-                {currentUser ? (
-                  <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
-                    const result = await api("/api/saved-searches", { method: "POST", body: JSON.stringify({ name: `Paieška: ${filters.make || filters.q || "visi"}`, filters }) });
-                    if (result.error) setActionError(result.error);
-                    else { setActionError(""); alert("Paieška išsaugota!"); }
-                  }}>Išsaugoti paiešką</button>
-                ) : <span className="muted">Prisijunkite, kad išsaugotumėte paiešką.</span>}
+
+              <div className="row" style={{ marginTop: 10, justifyContent: "space-between", flexWrap: "wrap" }}>
+                <div className="row">
+                  <label htmlFor="sort-select"><strong>Rikiavimas:</strong></label>
+                  <select
+                    id="sort-select"
+                    value={filters.sort}
+                    onChange={(e) => setFilters({ ...filters, sort: e.target.value, page: 1 })}
+                  >
+                    <option value="newest">Naujausi skelbimai viršuje</option>
+                    <option value="oldest">Seniausi skelbimai viršuje</option>
+                    <option value="price_asc">Pigiausi viršuje</option>
+                    <option value="price_desc">Brangiausi viršuje</option>
+                    <option value="year_desc">Naujausi automobiliai viršuje</option>
+                    <option value="year_asc">Seniausi automobiliai viršuje</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setFilters({
+                      q: "",
+                      make: "",
+                      model: "",
+                      yearMin: "",
+                      yearMax: "",
+                      priceMin: "",
+                      priceMax: "",
+                      fuel: "",
+                      bodyType: "",
+                      sort: "newest",
+                      page: 1
+                    })}
+                  >
+                    Išvalyti filtrus
+                  </button>
+                </div>
+
+                <div>
+                  <span className="badge">Rasta: {listingsData.total}</span>
+                  {listingsData.cache && <span className="badge cache">Šaltinis: {listingsData.cache}</span>}
+                  {currentUser ? (
+                    <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
+                      const result = await api("/api/saved-searches", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          name: `Paieška: ${filters.make || filters.model || filters.q || "visi"}`,
+                          filters
+                        })
+                      });
+                      if (result.error) setActionError(result.error);
+                      else { setActionError(""); alert("Paieška išsaugota!"); }
+                    }}>Išsaugoti paiešką</button>
+                  ) : <span className="muted" style={{ marginLeft: 8 }}>Prisijunkite, kad išsaugotumėte paiešką.</span>}
+                </div>
               </div>
             </div>
 
@@ -457,7 +599,7 @@ export default function App() {
                   <div className="listing-item-info">
                     <h3>{l.title} ({l.year})</h3>
                     <div className="price">{l.price} €</div>
-                    <p>{l.mileage} km · {l.fuel} · {l.gearbox} · {l.location?.city}</p>
+                    <p>{l.mileage} km · {FUEL_LABELS[l.fuel] || l.fuel} · {l.gearbox} · {BODY_LABELS[l.bodyType] || l.bodyType} · {l.location?.city}</p>
                     <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
                     <div className="row">
                       <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
@@ -501,7 +643,8 @@ export default function App() {
             <p>{selected.listing.description}</p>
             <p>
               <span className="badge">Rida: {selected.listing.mileage} km</span>
-              <span className="badge">Kuras: {selected.listing.fuel}</span>
+              <span className="badge">Kuras: {FUEL_LABELS[selected.listing.fuel] || selected.listing.fuel}</span>
+              <span className="badge">Kėbulas: {BODY_LABELS[selected.listing.bodyType] || selected.listing.bodyType}</span>
               <span className="badge">Miestas: {selected.listing.location?.city}</span>
               <span className="badge">Peržiūros: {selected.listing.viewsCount}</span>
             </p>
