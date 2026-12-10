@@ -85,6 +85,22 @@ const SORT_PRESETS = [
   { id: "year_asc", label: "Seniausi automobiliai" }
 ];
 
+const INITIAL_FILTERS = {
+  q: "",
+  make: "",
+  model: "",
+  yearMin: "",
+  yearMax: "",
+  priceMin: "",
+  priceMax: "",
+  mileageMin: "",
+  mileageMax: "",
+  fuel: "",
+  bodyType: "",
+  sort: "newest",
+  page: 1
+};
+
 function getPageNumbers(currentPage, totalPages) {
   if (totalPages <= 7) {
     return Array.from({ length: totalPages }, (_, i) => i + 1);
@@ -124,23 +140,9 @@ export default function App() {
   });
   const [actionError, setActionError] = useState("");
 
-  // Paieška ir rikiavimas
-  const [filters, setFilters] = useState({
-    q: "",
-    make: "",
-    model: "",
-    yearMin: "",
-    yearMax: "",
-    priceMin: "",
-    priceMax: "",
-    fuel: "",
-    bodyType: "",
-    sort: "newest",
-    page: 1
-  });
+  const [filters, setFilters] = useState(INITIAL_FILTERS);
   const [listingsData, setListingsData] = useState({ items: [], total: 0, page: 1, pages: 1, cache: "" });
 
-  // Detalus skelbimas
   const [selected, setSelected] = useState(null);
   const [similar, setSimilar] = useState([]);
   const [detailError, setDetailError] = useState("");
@@ -151,7 +153,6 @@ export default function App() {
   const [editCar, setEditCar] = useState(null);
   const [myListings, setMyListings] = useState([]);
 
-  // Naujas skelbimas
   const [newCar, setNewCar] = useState({
     make: "",
     model: "",
@@ -165,7 +166,6 @@ export default function App() {
     description: ""
   });
 
-  // Analitika, mėgstamiausi, pokalbiai, admin
   const [analyticsParams, setAnalyticsParams] = useState({ unit: "day", days: 30 });
   const [analytics, setAnalytics] = useState(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -602,7 +602,6 @@ export default function App() {
         {analyticsLoading && <p className="muted" style={{ marginTop: 12 }}>Kraunami analitikos duomenys…</p>}
         {analyticsError && <p className="form-error" role="alert">{analyticsError}</p>}
 
-        {/* Konversijos rodiklis: peržiūros -> mėgstamiausi */}
         <div style={{ marginTop: 16 }}>
           <h3>Peržiūrų konversija į mėgstamiausius ({analyticsParams.days} d.)</h3>
           <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
@@ -612,7 +611,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Populiariausios markės */}
         <h3 style={{ marginTop: 20 }}>Populiariausios markės (peržiūros / tel. paspaudimai)</h3>
         <table>
           <thead>
@@ -631,7 +629,6 @@ export default function App() {
           </tbody>
         </table>
 
-        {/* Vidutinė kaina pagal markę */}
         <h3 style={{ marginTop: 20 }}>Kainų suvestinė pagal markę (aktyvūs skelbimai)</h3>
         <table>
           <thead>
@@ -652,7 +649,6 @@ export default function App() {
           </tbody>
         </table>
 
-        {/* Peržiūros ir nauji skelbimai pagal laikotarpį */}
         <h3 style={{ marginTop: 20 }}>Dinamika pagal laikotarpį ({analyticsParams.unit})</h3>
         <div className="grid">
           <div>
@@ -694,7 +690,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Kainų dinamika pagal markę ir modelį */}
         <h3 style={{ marginTop: 20 }}>Kainų dinamika pagal markę ir modelį</h3>
         <table>
           <thead>
@@ -725,7 +720,6 @@ export default function App() {
           </tbody>
         </table>
 
-        {/* Naujausi kainų sumažėjimai */}
         <h3 style={{ marginTop: 20 }}>Naujausi kainų sumažėjimai</h3>
         <table>
           <thead>
@@ -746,7 +740,6 @@ export default function App() {
           </tbody>
         </table>
 
-        {/* Paieškos filtrų aktyvumas */}
         <h3 style={{ marginTop: 20 }}>Paieškos filtrų aktyvumas ({analyticsParams.days} d.)</h3>
         <table>
           <thead>
@@ -767,7 +760,6 @@ export default function App() {
           </tbody>
         </table>
 
-        {/* Pardavėjų ir rinkos segmentai */}
         <h3 style={{ marginTop: 20 }}>Pardavėjų ir rinkos segmentai</h3>
         <h4>Pagal pardavėjo tipą</h4>
         <table>
@@ -827,7 +819,6 @@ export default function App() {
           </tbody>
         </table>
 
-        {/* Naudotojų aktyvumas pagal laikotarpį */}
         <h3 style={{ marginTop: 20 }}>Naudotojų aktyvumas ({analyticsParams.unit}, {analyticsParams.days} d.)</h3>
         <div className="grid">
           <div>
@@ -986,14 +977,22 @@ export default function App() {
         {tab === "browse" && !selected && (
           <>
             <div className="card">
-              <div className="filters">
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+                  gap: 10
+                }}
+              >
                 <input
+                  style={{ minWidth: 0 }}
                   placeholder="Paieška (pvz. audi, hibridas)..."
                   value={filters.q}
                   onChange={(e) => setFilters({ ...filters, q: e.target.value, page: 1 })}
                 />
 
                 <select
+                  style={{ minWidth: 0 }}
                   value={filters.make}
                   onChange={(e) => {
                     const nextMake = e.target.value;
@@ -1009,6 +1008,7 @@ export default function App() {
                 </select>
 
                 <select
+                  style={{ minWidth: 0 }}
                   value={filters.model}
                   onChange={(e) => setFilters({ ...filters, model: e.target.value, page: 1 })}
                 >
@@ -1018,45 +1018,8 @@ export default function App() {
                   ))}
                 </select>
 
-                <input
-                  type="number"
-                  placeholder="Metai nuo"
-                  value={filters.yearMin}
-                  onChange={(e) => setFilters({ ...filters, yearMin: e.target.value, page: 1 })}
-                />
-
-                <input
-                  type="number"
-                  placeholder="Metai iki"
-                  value={filters.yearMax}
-                  onChange={(e) => setFilters({ ...filters, yearMax: e.target.value, page: 1 })}
-                />
-
-                <input
-                  type="number"
-                  placeholder="Kaina nuo €"
-                  value={filters.priceMin}
-                  onChange={(e) => setFilters({ ...filters, priceMin: e.target.value, page: 1 })}
-                />
-
-                <input
-                  type="number"
-                  placeholder="Kaina iki €"
-                  value={filters.priceMax}
-                  onChange={(e) => setFilters({ ...filters, priceMax: e.target.value, page: 1 })}
-                />
-
                 <select
-                  value={filters.fuel}
-                  onChange={(e) => setFilters({ ...filters, fuel: e.target.value, page: 1 })}
-                >
-                  <option value="">Kuro tipas (visas)</option>
-                  {Object.entries(FUEL_LABELS).map(([val, label]) => (
-                    <option key={val} value={val}>{label}</option>
-                  ))}
-                </select>
-
-                <select
+                  style={{ minWidth: 0 }}
                   value={filters.bodyType}
                   onChange={(e) => setFilters({ ...filters, bodyType: e.target.value, page: 1 })}
                 >
@@ -1065,6 +1028,86 @@ export default function App() {
                     <option key={val} value={val}>{label}</option>
                   ))}
                 </select>
+
+                <select
+                  style={{ minWidth: 0 }}
+                  value={filters.fuel}
+                  onChange={(e) => setFilters({ ...filters, fuel: e.target.value, page: 1 })}
+                >
+                  <option value="">Kuro tipas (visas)</option>
+                  {Object.entries(FUEL_LABELS).map(([val, label]) => (
+                    <option key={val} value={val}>{label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+                  gap: 12,
+                  marginTop: 10
+                }}
+              >
+                <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "nowrap", minWidth: 0 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap" }}>Kaina:</span>
+                  <input
+                    type="number"
+                    placeholder="Nuo"
+                    aria-label="Kaina nuo"
+                    value={filters.priceMin}
+                    onChange={(e) => setFilters({ ...filters, priceMin: e.target.value, page: 1 })}
+                    style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                  />
+                  <input
+                    type="number"
+                    placeholder="Iki"
+                    aria-label="Kaina iki"
+                    value={filters.priceMax}
+                    onChange={(e) => setFilters({ ...filters, priceMax: e.target.value, page: 1 })}
+                    style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                  />
+                </div>
+
+                <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "nowrap", minWidth: 0 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap" }}>Metai:</span>
+                  <input
+                    type="number"
+                    placeholder="Nuo"
+                    aria-label="Metai nuo"
+                    value={filters.yearMin}
+                    onChange={(e) => setFilters({ ...filters, yearMin: e.target.value, page: 1 })}
+                    style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                  />
+                  <input
+                    type="number"
+                    placeholder="Iki"
+                    aria-label="Metai iki"
+                    value={filters.yearMax}
+                    onChange={(e) => setFilters({ ...filters, yearMax: e.target.value, page: 1 })}
+                    style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                  />
+                </div>
+
+                <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "nowrap", minWidth: 0 }}>
+                  <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap" }}>Rida:</span>
+                  <input
+                    type="number"
+                    placeholder="Nuo"
+                    aria-label="Rida nuo"
+                    value={filters.mileageMin}
+                    onChange={(e) => setFilters({ ...filters, mileageMin: e.target.value, page: 1 })}
+                    style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                  />
+                  <input
+                    type="number"
+                    placeholder="Iki"
+                    aria-label="Rida iki"
+                    value={filters.mileageMax}
+                    onChange={(e) => setFilters({ ...filters, mileageMax: e.target.value, page: 1 })}
+                    style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                  />
+                </div>
               </div>
 
               <div className="sort-bar" role="group" aria-label="Rikiavimo pasirinkimas">
@@ -1088,19 +1131,7 @@ export default function App() {
                 <button
                   type="button"
                   className="secondary"
-                  onClick={() => setFilters({
-                    q: "",
-                    make: "",
-                    model: "",
-                    yearMin: "",
-                    yearMax: "",
-                    priceMin: "",
-                    priceMax: "",
-                    fuel: "",
-                    bodyType: "",
-                    sort: "newest",
-                    page: 1
-                  })}
+                  onClick={() => setFilters(INITIAL_FILTERS)}
                 >
                   Išvalyti filtrus
                 </button>
@@ -1365,10 +1396,10 @@ export default function App() {
                 </div>
               </div>
             ) : !currentUser ? (
-            <p className="muted">
-              Norėdami parašyti pardavėjui,{" "}
-              <button className="inline-button" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>prisijunkite</button>.
-            </p>
+              <p className="muted">
+                Norėdami parašyti pardavėjui,{" "}
+                <button className="inline-button" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>prisijunkite</button>.
+              </p>
             ) : null}
 
             <h4 style={{ marginTop: 20 }}>Panašūs skelbimai</h4>
