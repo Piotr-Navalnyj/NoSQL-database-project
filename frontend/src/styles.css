@@ -10,6 +10,8 @@ button.secondary { background: #edf2f7; color: #1a202c; border: 1px solid #cbd5e
 button.danger { background: #c53030; }
 main { max-width: 1200px; margin: 20px auto; padding: 0 16px; }
 .card { background: #fff; border-radius: 10px; padding: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); margin-bottom: 16px; }
+.listing-card--sold { background: #fff5f5; border: 1px solid #feb2b2; }
+.listing-card__desc { margin: 6px 0 8px; font-size: 14px; color: #2d3748; white-space: pre-line; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 16px; }
 .listing-list { display: flex; flex-direction: column; gap: 14px; }

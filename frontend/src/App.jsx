@@ -229,6 +229,7 @@ export default function App() {
   const [editCar, setEditCar] = useState(null);
   const [myListings, setMyListings] = useState([]);
   const [myListingsLoading, setMyListingsLoading] = useState(false);
+  const [myListingsDebug, setMyListingsDebug] = useState("");
 
   const [newCar, setNewCar] = useState(() => ({ ...EMPTY_CAR_FORM }));
   const [newImageUrl, setNewImageUrl] = useState("");
@@ -333,8 +334,6 @@ export default function App() {
       setFavoritesLoading(false);
     }
   }
-
-const [myListingsDebug, setMyListingsDebug] = useState("");
 
   async function loadMyListings(activeToken = token) {
     const resolvedToken = activeToken || localStorage.getItem("sessionToken") || "";
@@ -1076,6 +1075,43 @@ const [myListingsDebug, setMyListingsDebug] = useState("");
             Nėra nuotraukos
           </div>
         )}
+      </div>
+    );
+  }
+
+  function renderListingCardBody(listing, actions) {
+    const isSold = listing.status === "sold";
+    return (
+      <div className="listing-item-info">
+        <h3>
+          {listing.title} {hasValue(listing.year) ? `(${listing.year})` : ""}
+          {isSold ? (
+            <span className="badge sold" style={{ marginLeft: 8 }}>
+              Parduota{listing.soldAt ? ` · ${formatDate(listing.soldAt)}` : ""}
+            </span>
+          ) : (
+            listing.status && listing.status !== "active" && (
+              <span className="badge" style={{ marginLeft: 8 }}>
+                {STATUS_LABELS[listing.status] || listing.status}
+              </span>
+            )
+          )}
+        </h3>
+        <div className="price">{listing.price} €</div>
+        <p>
+          {hasValue(listing.mileage) ? `${listing.mileage} km` : ""}
+          {listing.fuel ? ` · ${FUEL_LABELS[listing.fuel] || listing.fuel}` : ""}
+          {listing.gearbox ? ` · ${GEARBOX_LABELS[listing.gearbox] || listing.gearbox}` : ""}
+          {listing.bodyType ? ` · ${BODY_LABELS[listing.bodyType] || listing.bodyType}` : ""}
+          {listing.location?.city ? ` · ${listing.location.city}` : ""}
+        </p>
+        {listing.description && (
+          <p className="listing-card__desc">{listing.description}</p>
+        )}
+        <p style={{ fontSize: 13, color: "#4a5568" }}>
+          Peržiūros: {listing.viewsCount || 0} · Mėgstami: {listing.favoritesCount || 0}
+        </p>
+        <div className="row">{actions}</div>
       </div>
     );
   }
@@ -2207,22 +2243,16 @@ const [myListingsDebug, setMyListingsDebug] = useState("");
               {listingsData.items?.map((l) => {
                 const isFav = favoriteIds.has(String(l._id));
                 const isToggling = togglingFavoriteId === String(l._id);
+                const isSold = l.status === "sold";
                 return (
-                  <div key={l._id} className="card listing-item-row">
+                  <div
+                    key={l._id}
+                    className={`card listing-item-row ${isSold ? "listing-card--sold" : ""}`}
+                  >
                     {renderListingThumbnails(l)}
-                    <div className="listing-item-info">
-                      <h3>
-                        {l.title} ({l.year})
-                        {l.status === "sold" && (
-                          <span className="badge sold" style={{ marginLeft: 8 }}>
-                            Parduota{l.soldAt ? ` · ${formatDate(l.soldAt)}` : ""}
-                          </span>
-                        )}
-                      </h3>
-                      <div className="price">{l.price} €</div>
-                      <p>{l.mileage} km · {FUEL_LABELS[l.fuel] || l.fuel} · {GEARBOX_LABELS[l.gearbox] || l.gearbox} · {BODY_LABELS[l.bodyType] || l.bodyType} · {l.location?.city}</p>
-                      <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
-                      <div className="row">
+                    {renderListingCardBody(
+                      l,
+                      <>
                         <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
                         {currentUser ? (
                           <button
@@ -2237,8 +2267,8 @@ const [myListingsDebug, setMyListingsDebug] = useState("");
                         ) : (
                           <button className="secondary" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>Prisijunkite norėdami įsiminti</button>
                         )}
-                      </div>
-                    </div>
+                      </>
+                    )}
                   </div>
                 );
               })}
@@ -2313,7 +2343,7 @@ const [myListingsDebug, setMyListingsDebug] = useState("");
         )}
 
         {tab === "browse" && selectedListing && !editingListingId && (
-          <div className="card">
+          <div className={`card ${selectedListing.status === "sold" ? "listing-card--sold" : ""}`}>
             <button className="secondary" onClick={() => { setSelected(null); setDetailError(""); setEditingListingId(""); }}>← Grįžti į sąrašą</button>
             <h2>{selectedListing.title} ({selectedListing.year} m.)</h2>
             <div className="price">
@@ -2508,32 +2538,44 @@ const [myListingsDebug, setMyListingsDebug] = useState("");
             )}
             {myListingsLoading && <p className="muted">Kraunami skelbimai…</p>}
             {!myListingsLoading && safeMyListings.length === 0 && <p className="muted">Jūs dar neturite skelbimų.</p>}
-            {safeMyListings.map((listing) => (
-              <div key={listing._id} className="row listing-row">
-                <span><strong>{listing.title}</strong> — {listing.price} € · {STATUS_LABELS[listing.status] || listing.status}</span>
-                <div className="row">
-                  <button className="secondary" onClick={() => {
-                    setTab("browse");
-                    openListing(listing._id);
-                  }}>Peržiūrėti</button>
-                  {listing.status !== "sold" && (
-                    <button onClick={async () => {
-                      setTab("browse");
-                      await openListing(listing._id);
-                      startEditing(listing);
-                    }}>Redaguoti</button>
-                  )}
-                  {listing.status === "active" && (
-                    <button className="danger" onClick={() => handleMarkSold(listing._id)}>
-                      Pažymėti „Parduota“
-                    </button>
-                  )}
-                  <button className="danger" onClick={() => handleDeleteListing(listing._id)}>
-                    Pašalinti
-                  </button>
-                </div>
-              </div>
-            ))}
+
+            <div className="listing-list">
+              {safeMyListings.map((listing) => {
+                const isSold = listing.status === "sold";
+                return (
+                  <div
+                    key={listing._id}
+                    className={`card listing-item-row ${isSold ? "listing-card--sold" : ""}`}
+                  >
+                    {renderListingThumbnails(listing)}
+                    {renderListingCardBody(
+                      listing,
+                      <>
+                        <button className="secondary" onClick={() => {
+                          setTab("browse");
+                          openListing(listing._id);
+                        }}>Peržiūrėti</button>
+                        {listing.status !== "sold" && (
+                          <button onClick={async () => {
+                            setTab("browse");
+                            await openListing(listing._id);
+                            startEditing(listing);
+                          }}>Redaguoti</button>
+                        )}
+                        {listing.status === "active" && (
+                          <button className="danger" onClick={() => handleMarkSold(listing._id)}>
+                            Pažymėti „Parduota“
+                          </button>
+                        )}
+                        <button className="danger" onClick={() => handleDeleteListing(listing._id)}>
+                          Pašalinti
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
