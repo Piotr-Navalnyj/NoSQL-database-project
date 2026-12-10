@@ -36,6 +36,12 @@ const VALID_REPORT_REASONS = new Set([
   "other"
 ]);
 
+const ANALYTICS_PERIOD_FORMAT = {
+  day: "%Y-%m-%d",
+  week: "%G-W%V",
+  month: "%Y-%m"
+};
+
 function hasCapability(user, cap) {
   if (!user) return false;
   if (Array.isArray(user.capabilities)) return user.capabilities.includes(cap);
@@ -760,36 +766,350 @@ app.patch("/api/notifications/:id/read", requireAuth, async (req, res) => {
   }
 });
 
-app.get("/api/analytics/overview", async (_req, res) => {
-  const result = await cached(cacheKeys.analyticsOverview(), 30, async () => {
-    const topMakes = await db.collection("events").aggregate([
-      { $match: { eventType: { $in: ["view", "phone_click"] } } },
-      {
-        $group: {
-          _id: "$make",
-          views: { $sum: { $cond: [{ $eq: ["$eventType", "view"] }, 1, 0] } },
-          phoneClicks: { $sum: { $cond: [{ $eq: ["$eventType", "phone_click"] }, 1, 0] } }
+app.get("/api/analytics/overview", async (req, res) => {
+  try {
+    const unit = ["day", "week", "month"].includes(req.query.unit) ? req.query.unit : "day";
+    const days = Math.max(1, Math.min(365, parseInt(req.query.days, 10) || 30));
+    const dateFormat = ANALYTICS_PERIOD_FORMAT[unit];
+    const fromDate = new Date(Date.now() - days * DAY);
+    const cacheKey = `${cacheKeys.analyticsOverview()}:${unit}:${days}`;
+
+    const result = await cached(cacheKey, 30, async () => {
+      const eventsCol = db.collection("events");
+      const listingsCol = db.collection("listings");
+      const usersCol = db.collection("users");
+
+      const [
+        topMakes,
+        avgPriceByMake,
+        listingsPerPeriod,
+        viewsPerPeriod,
+        viewToFavoriteRateArr,
+        searchFilterActivity,
+        priceStatsByMakeModel,
+        recentPriceDrops,
+        bySellerType,
+        byMarketSegment,
+        registrations,
+        logins,
+        actions
+      ] = await Promise.all([
+        eventsCol.aggregate([
+          { $match: { eventType: { $in: ["view", "phone_click"] }, createdAt: { $gte: fromDate } } },
+          {
+            $group: {
+              _id: "$make",
+              views: { $sum: { $cond: [{ $eq: ["$eventType", "view"] }, 1, 0] } },
+              phoneClicks: { $sum: { $cond: [{ $eq: ["$eventType", "phone_click"] }, 1, 0] } }
+            }
+          },
+          { $sort: { views: -1 } },
+          { $limit: 6 }
+        ]).toArray(),
+
+        listingsCol.aggregate([
+          { $match: { status: "active" } },
+          {
+            $group: {
+              _id: "$make",
+              listings: { $sum: 1 },
+              avgPrice: { $avg: "$price" },
+              minPrice: { $min: "$price" },
+              maxPrice: { $max: "$price" }
+            }
+          },
+          {
+            $project: {
+              listings: 1,
+              avgPrice: { $round: ["$avgPrice", 0] },
+              minPrice: 1,
+              maxPrice: 1
+            }
+          },
+          { $sort: { listings: -1, _id: 1 } }
+        ]).toArray(),
+
+        listingsCol.aggregate([
+          { $match: { createdAt: { $gte: fromDate } } },
+          {
+            $group: {
+              _id: { $dateToString: { format: dateFormat, date: "$createdAt" } },
+              listings: { $sum: 1 }
+            }
+          },
+          { $sort: { _id: 1 } }
+        ]).toArray(),
+
+        eventsCol.aggregate([
+          { $match: { eventType: "view", createdAt: { $gte: fromDate } } },
+          {
+            $group: {
+              _id: { $dateToString: { format: dateFormat, date: "$createdAt" } },
+              views: { $sum: 1 }
+            }
+          },
+          { $sort: { _id: 1 } }
+        ]).toArray(),
+
+        eventsCol.aggregate([
+          { $match: { eventType: { $in: ["view", "favorite_add"] }, createdAt: { $gte: fromDate } } },
+          {
+            $group: {
+              _id: null,
+              views: { $sum: { $cond: [{ $eq: ["$eventType", "view"] }, 1, 0] } },
+              favoritesAdded: { $sum: { $cond: [{ $eq: ["$eventType", "favorite_add"] }, 1, 0] } }
+            }
+          },
+          {
+            $project: {
+              _id: 0,
+              views: 1,
+              favoritesAdded: 1,
+              favoriteRatePct: {
+                $cond: [
+                  { $gt: ["$views", 0] },
+                  { $round: [{ $multiply: [{ $divide: ["$favoritesAdded", "$views"] }, 100] }, 2] },
+                  0
+                ]
+              }
+            }
+          }
+        ]).toArray(),
+
+        eventsCol.aggregate([
+          { $match: { eventType: "search_filter", createdAt: { $gte: fromDate }, filters: { $type: "object" } } },
+          { $project: { pairs: { $objectToArray: "$filters" }, resultsCount: 1 } },
+          { $unwind: "$pairs" },
+          { $match: { "pairs.v": { $ne: null } } },
+          {
+            $group: {
+              _id: {
+                filterKey: "$pairs.k",
+                filterValue: {
+                  $cond: [
+                    { $isArray: "$pairs.v" },
+                    { $toString: { $arrayElemAt: ["$pairs.v", 0] } },
+                    { $toString: "$pairs.v" }
+                  ]
+                }
+              },
+              uses: { $sum: 1 },
+              avgResults: { $avg: "$resultsCount" },
+              zeroResultSearches: { $sum: { $cond: [{ $eq: ["$resultsCount", 0] }, 1, 0] } }
+            }
+          },
+          {
+            $project: {
+              _id: 0,
+              filterKey: "$_id.filterKey",
+              filterValue: "$_id.filterValue",
+              uses: 1,
+              avgResults: { $round: ["$avgResults", 1] },
+              zeroResultSearches: 1
+            }
+          },
+          { $sort: { uses: -1 } },
+          { $limit: 15 }
+        ]).toArray(),
+
+        listingsCol.aggregate([
+          { $match: { status: { $in: ["active", "sold"] } } },
+          {
+            $addFields: {
+              initialPrice: { $arrayElemAt: ["$priceHistory.price", 0] },
+              wasPriceDropped: { $gt: [{ $arrayElemAt: ["$priceHistory.price", 0] }, "$price"] }
+            }
+          },
+          {
+            $group: {
+              _id: { make: "$make", model: "$model" },
+              listingsCount: { $sum: 1 },
+              avgPrice: { $avg: "$price" },
+              minPrice: { $min: "$price" },
+              maxPrice: { $max: "$price" },
+              priceDroppedCount: { $sum: { $cond: ["$wasPriceDropped", 1, 0] } },
+              avgDiscountEur: {
+                $avg: { $cond: ["$wasPriceDropped", { $subtract: ["$initialPrice", "$price"] }, 0] }
+              }
+            }
+          },
+          {
+            $project: {
+              _id: 0,
+              make: "$_id.make",
+              model: "$_id.model",
+              listingsCount: 1,
+              avgPrice: { $round: ["$avgPrice", 0] },
+              minPrice: 1,
+              maxPrice: 1,
+              priceDroppedCount: 1,
+              avgDiscountEur: { $round: ["$avgDiscountEur", 0] }
+            }
+          },
+          { $sort: { listingsCount: -1, avgPrice: -1 } }
+        ]).toArray(),
+
+        listingsCol.aggregate([
+          { $match: { status: "active", "priceHistory.1": { $exists: true } } },
+          {
+            $addFields: {
+              prev: { $arrayElemAt: ["$priceHistory", -2] },
+              last: { $arrayElemAt: ["$priceHistory", -1] }
+            }
+          },
+          {
+            $project: {
+              title: 1,
+              price: 1,
+              previousPrice: "$prev.price",
+              changedAt: "$last.changedAt",
+              change: { $subtract: ["$last.price", "$prev.price"] }
+            }
+          },
+          { $match: { change: { $lt: 0 } } },
+          { $sort: { changedAt: -1 } },
+          { $limit: 10 }
+        ]).toArray(),
+
+        listingsCol.aggregate([
+          { $lookup: { from: "users", localField: "sellerId", foreignField: "_id", as: "seller" } },
+          { $unwind: "$seller" },
+          {
+            $group: {
+              _id: { $ifNull: ["$seller.sellerType", "unknown"] },
+              listingsCount: { $sum: 1 },
+              activeListings: { $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] } },
+              soldListings: { $sum: { $cond: [{ $eq: ["$status", "sold"] }, 1, 0] } },
+              avgPrice: { $avg: "$price" },
+              avgSellerRating: { $avg: "$seller.ratingAvg" }
+            }
+          },
+          {
+            $project: {
+              _id: 0,
+              sellerType: "$_id",
+              listingsCount: 1,
+              activeListings: 1,
+              soldListings: 1,
+              avgPrice: { $round: ["$avgPrice", 0] },
+              avgSellerRating: { $round: ["$avgSellerRating", 2] }
+            }
+          },
+          { $sort: { listingsCount: -1 } }
+        ]).toArray(),
+
+        listingsCol.aggregate([
+          { $match: { status: "active" } },
+          {
+            $group: {
+              _id: {
+                bodyType: "$bodyType",
+                fuel: "$fuel",
+                drivetrain: { $ifNull: ["$drivetrain", "unspecified"] },
+                condition: { $ifNull: ["$condition", "unspecified"] }
+              },
+              count: { $sum: 1 },
+              avgPrice: { $avg: "$price" },
+              avgMileage: { $avg: "$mileage" }
+            }
+          },
+          {
+            $project: {
+              _id: 0,
+              bodyType: "$_id.bodyType",
+              fuel: "$_id.fuel",
+              drivetrain: "$_id.drivetrain",
+              condition: "$_id.condition",
+              count: 1,
+              avgPrice: { $round: ["$avgPrice", 0] },
+              avgMileage: { $round: ["$avgMileage", 0] }
+            }
+          },
+          { $sort: { count: -1 } }
+        ]).toArray(),
+
+        usersCol.aggregate([
+          { $match: { createdAt: { $gte: fromDate } } },
+          {
+            $group: {
+              _id: { $dateToString: { format: dateFormat, date: "$createdAt" } },
+              newUsers: { $sum: 1 }
+            }
+          },
+          { $sort: { _id: 1 } }
+        ]).toArray(),
+
+        usersCol.aggregate([
+          { $match: { lastLoginAt: { $gte: fromDate } } },
+          {
+            $group: {
+              _id: { $dateToString: { format: dateFormat, date: "$lastLoginAt" } },
+              activeLogins: { $sum: 1 }
+            }
+          },
+          { $sort: { _id: 1 } }
+        ]).toArray(),
+
+        eventsCol.aggregate([
+          { $match: { createdAt: { $gte: fromDate } } },
+          {
+            $group: {
+              _id: {
+                period: { $dateToString: { format: dateFormat, date: "$createdAt" } },
+                eventType: "$eventType"
+              },
+              count: { $sum: 1 }
+            }
+          },
+          {
+            $group: {
+              _id: "$_id.period",
+              eventsByType: { $push: { k: "$_id.eventType", v: "$count" } },
+              totalEvents: { $sum: "$count" }
+            }
+          },
+          {
+            $project: {
+              _id: 0,
+              period: "$_id",
+              totalEvents: 1,
+              eventsByType: { $arrayToObject: "$eventsByType" }
+            }
+          },
+          { $sort: { period: 1 } }
+        ]).toArray()
+      ]);
+
+      return {
+        topMakes,
+        avgPriceByMake,
+        listingsPerPeriod,
+        viewsPerPeriod,
+        viewToFavoriteRate: viewToFavoriteRateArr[0] || {
+          views: 0,
+          favoritesAdded: 0,
+          favoriteRatePct: 0
+        },
+        searchFilterActivity,
+        priceStatsByMakeModel,
+        recentPriceDrops,
+        marketAndSellerSegments: {
+          bySellerType,
+          byMarketSegment
+        },
+        userActivityPerPeriod: {
+          registrations,
+          logins,
+          actions
         }
-      },
-      { $sort: { views: -1 } },
-      { $limit: 6 }
-    ]).toArray();
+      };
+    });
 
-    const avgPriceByMake = await db.collection("listings").aggregate([
-      { $match: { status: "active" } },
-      { $group: { _id: "$make", listings: { $sum: 1 }, avgPrice: { $round: [{ $avg: "$price" }, 0] } } },
-      { $sort: { listings: -1 } }
-    ]).toArray();
-
-    const listingsPerPeriod = await db.collection("listings").aggregate([
-      { $group: { _id: { $dateToString: { format: "%G-W%V", date: "$createdAt" } }, count: { $sum: 1 } } },
-      { $sort: { _id: 1 } }
-    ]).toArray();
-
-    return { topMakes, avgPriceByMake, listingsPerPeriod };
-  });
-
-  res.json({ cache: result.source, ...result.data });
+    res.json({ cache: result.source, ...result.data });
+  } catch (e) {
+    console.error("Analitikos klaida:", e);
+    res.status(500).json({ error: e.message || "Nepavyko apskaičiuoti analitikos" });
+  }
 });
 
 app.get("/api/users/me/archive", requireAuth, async (req, res) => {

@@ -22,6 +22,11 @@ const FUEL_LABELS = {
   lpg: "LPG / Dujos"
 };
 
+const GEARBOX_LABELS = {
+  automatic: "Automatinė",
+  manual: "Mechaninė"
+};
+
 const BODY_LABELS = {
   sedan: "Sedanas",
   hatchback: "Hečbekas",
@@ -32,6 +37,79 @@ const BODY_LABELS = {
   minivan: "Mikroautobusas",
   pickup: "Pikapas"
 };
+
+const DRIVETRAIN_LABELS = {
+  fwd: "Priekiniai (FWD)",
+  rwd: "Galiniai (RWD)",
+  awd: "Visų ratų (AWD)",
+  "4x4": "4x4",
+  unspecified: "Nenurodyta"
+};
+
+const CONDITION_LABELS = {
+  new: "Naujas",
+  used: "Naudotas",
+  damaged: "Daužtas / su defektais",
+  for_parts: "Dalims",
+  unspecified: "Nenurodyta"
+};
+
+const STATUS_LABELS = {
+  active: "Aktyvus",
+  sold: "Parduotas",
+  hidden: "Paslėptas",
+  expired: "Pasibaigęs",
+  removed: "Pašalintas"
+};
+
+const SELLER_TYPE_LABELS = {
+  private: "Privatus",
+  company: "Įmonė",
+  unknown: "Nenurodyta"
+};
+
+const EVENT_TYPE_LABELS = {
+  view: "Peržiūros",
+  phone_click: "Tel. paspaudimai",
+  favorite_add: "Įsiminimai",
+  message_sent: "Žinutės",
+  search_filter: "Paieškos filtrai"
+};
+
+const SORT_PRESETS = [
+  { id: "newest", label: "Naujausi skelbimai" },
+  { id: "oldest", label: "Seniausi skelbimai" },
+  { id: "price_asc", label: "Pigiausi viršuje" },
+  { id: "price_desc", label: "Brangiausi viršuje" },
+  { id: "year_desc", label: "Naujausi automobiliai" },
+  { id: "year_asc", label: "Seniausi automobiliai" }
+];
+
+function getPageNumbers(currentPage, totalPages) {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages = new Set([1, totalPages, currentPage - 1, currentPage, currentPage + 1]);
+  const sorted = [...pages].filter((p) => p >= 1 && p <= totalPages).sort((a, b) => a - b);
+  const result = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && sorted[i] - sorted[i - 1] > 1) {
+      result.push(`ellipsis-${i}`);
+    }
+    result.push(sorted[i]);
+  }
+  return result;
+}
+
+function formatDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString("lt-LT");
+}
+
+function hasValue(val) {
+  return val !== undefined && val !== null && val !== "";
+}
 
 export default function App() {
   const [tab, setTab] = useState("browse");
@@ -60,7 +138,7 @@ export default function App() {
     sort: "newest",
     page: 1
   });
-  const [listingsData, setListingsData] = useState({ items: [], total: 0, pages: 1, cache: "" });
+  const [listingsData, setListingsData] = useState({ items: [], total: 0, page: 1, pages: 1, cache: "" });
 
   // Detalus skelbimas
   const [selected, setSelected] = useState(null);
@@ -88,7 +166,10 @@ export default function App() {
   });
 
   // Analitika, mėgstamiausi, pokalbiai, admin
+  const [analyticsParams, setAnalyticsParams] = useState({ unit: "day", days: 30 });
   const [analytics, setAnalytics] = useState(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState("");
   const [favorites, setFavorites] = useState([]);
   const [conversations, setConversations] = useState([]);
   const [reports, setReports] = useState([]);
@@ -110,6 +191,26 @@ export default function App() {
     }
     return data;
   };
+
+  async function loadAnalytics(params = analyticsParams) {
+    setAnalyticsLoading(true);
+    setAnalyticsError("");
+    try {
+      const qs = new URLSearchParams({
+        unit: params.unit,
+        days: String(params.days)
+      }).toString();
+      const data = await api(`/api/analytics/overview?${qs}`);
+      if (data.error) {
+        setAnalyticsError(data.error);
+      }
+      setAnalytics(data);
+    } catch (error) {
+      setAnalyticsError(error.message || "Nepavyko įkelti analitikos duomenų.");
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }
 
   useEffect(() => {
     if (!token) return;
@@ -144,12 +245,12 @@ export default function App() {
 
   useEffect(() => {
     if (tab === "browse") loadListings();
-    if (tab === "analytics") api("/api/analytics/overview").then(setAnalytics);
+    if (tab === "analytics") loadAnalytics(analyticsParams);
     if (tab === "favorites" && token) api("/api/favorites").then(setFavorites);
     if (tab === "messages" && token) api("/api/conversations").then(setConversations);
     if (tab === "admin" && token) api("/api/admin/reports").then(setReports);
     if (tab === "myListings" && token) api("/api/users/me/listings").then(setMyListings);
-  }, [tab, filters, token]);
+  }, [tab, filters, token, analyticsParams.unit, analyticsParams.days]);
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
@@ -199,6 +300,13 @@ export default function App() {
     });
     const data = await api(`/api/listings?${params.toString()}`);
     setListingsData(data);
+  }
+
+  function goToPage(nextPage) {
+    const totalPages = Math.max(1, Number(listingsData.pages) || 1);
+    const clamped = Math.min(totalPages, Math.max(1, nextPage));
+    setFilters((prev) => ({ ...prev, page: clamped }));
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   async function openListing(id) {
@@ -306,22 +414,39 @@ export default function App() {
     a.click();
   }
 
-  function getImageUrls(listing) {
+  function getImageItems(listing) {
     if (!Array.isArray(listing?.images)) return [];
     return listing.images
-      .map((img) => (typeof img === "string" ? img : img?.url))
-      .filter((url) => typeof url === "string" && url.trim().length > 0);
+      .map((img, idx) => {
+        if (typeof img === "string") {
+          return { url: img.trim(), isMain: idx === 0, order: idx };
+        }
+        return {
+          url: typeof img?.url === "string" ? img.url.trim() : "",
+          isMain: Boolean(img?.isMain),
+          order: typeof img?.order === "number" ? img.order : idx
+        };
+      })
+      .filter((item) => item.url.length > 0)
+      .sort((a, b) => a.order - b.order);
   }
 
   function renderListingThumbnails(listing) {
-    const urls = getImageUrls(listing);
+    const items = getImageItems(listing);
+    const isSingle = items.length === 1;
     return (
-      <div className="listing-media" aria-label="Skelbimo nuotraukos">
-        {urls.length > 0 ? (
-          urls.map((url, idx) => (
-            <div key={`${url}-${idx}`} className="listing-thumb-box">
+      <div
+        className={`listing-media ${isSingle ? "listing-media--single" : "listing-media--multi"}`}
+        aria-label="Skelbimo nuotraukos"
+      >
+        {items.length > 0 ? (
+          items.map((item, idx) => (
+            <div
+              key={`${item.url}-${idx}`}
+              className={`listing-thumb-box ${isSingle ? "listing-thumb-box--full" : ""}`}
+            >
               <img
-                src={url}
+                src={item.url}
                 alt={`${listing.title || "Automobilis"} nuotrauka ${idx + 1}`}
                 className="listing-thumb-img"
                 loading="lazy"
@@ -329,7 +454,9 @@ export default function App() {
             </div>
           ))
         ) : (
-          <div className="listing-thumb-box listing-thumb-empty">Nėra nuotraukos</div>
+          <div className="listing-thumb-box listing-thumb-box--full listing-thumb-empty">
+            Nėra nuotraukos
+          </div>
         )}
       </div>
     );
@@ -350,8 +477,9 @@ export default function App() {
             ))}
           </select>
           <select value={car.gearbox} onChange={(e) => setCar({ ...car, gearbox: e.target.value })}>
-            <option value="automatic">Automatinė</option>
-            <option value="manual">Mechaninė</option>
+            {Object.entries(GEARBOX_LABELS).map(([val, label]) => (
+              <option key={val} value={val}>{label}</option>
+            ))}
           </select>
           <select value={car.bodyType} onChange={(e) => setCar({ ...car, bodyType: e.target.value })}>
             {Object.entries(BODY_LABELS).map(([val, label]) => (
@@ -371,9 +499,413 @@ export default function App() {
     );
   }
 
+  function renderListingSpecs(listing) {
+    const rows = [
+      ["Markė", listing.make],
+      ["Modelis", listing.model],
+      ["Pagaminimo metai", hasValue(listing.year) ? `${listing.year} m.` : ""],
+      ["Rida", hasValue(listing.mileage) ? `${Number(listing.mileage).toLocaleString("lt-LT")} km` : ""],
+      ["Kuro tipas", FUEL_LABELS[listing.fuel] || listing.fuel],
+      ["Pavarų dėžė", GEARBOX_LABELS[listing.gearbox] || listing.gearbox],
+      ["Kėbulo tipas", BODY_LABELS[listing.bodyType] || listing.bodyType],
+      ["Varantieji ratai", DRIVETRAIN_LABELS[listing.drivetrain] || listing.drivetrain],
+      ["Galia", hasValue(listing.powerKw) ? `${listing.powerKw} kW` : ""],
+      ["Variklio tūris", hasValue(listing.engineVolumeL) ? `${listing.engineVolumeL} l` : ""],
+      ["Būklė", CONDITION_LABELS[listing.condition] || listing.condition],
+      ["Spalva", listing.color],
+      ["VIN numeris", listing.vin],
+      ["Pirmoji registracija", listing.firstRegCountry],
+      ["Techninė apžiūra iki", listing.motUntil ? formatDate(listing.motUntil) : ""],
+      ["Miestas", listing.location?.city],
+      ["Skelbimo būsena", STATUS_LABELS[listing.status] || listing.status],
+      ["Pratęsta kartų", hasValue(listing.renewedCount) ? `${listing.renewedCount}` : ""],
+      ["Peržiūros", hasValue(listing.viewsCount) ? `${listing.viewsCount}` : ""],
+      ["Įsiminimai", hasValue(listing.favoritesCount) ? `${listing.favoritesCount}` : ""],
+      ["Įdėta", formatDate(listing.createdAt)],
+      ["Atnaujinta", formatDate(listing.updatedAt)],
+      ["Galioja iki", formatDate(listing.expiresAt)],
+      ["Parduota", formatDate(listing.soldAt)]
+    ].filter(([, val]) => hasValue(val));
+
+    return (
+      <table>
+        <tbody>
+          {rows.map(([label, val]) => (
+            <tr key={label}>
+              <th style={{ width: "42%" }}>{label}</th>
+              <td>{val}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+
+  function renderAnalytics() {
+    const d = analytics || {};
+    const rate = d.viewToFavoriteRate || {};
+    const topMakesList = d.topMakes || [];
+    const avgPriceList = d.avgPriceByMake || [];
+    const viewsSeries = d.viewsPerPeriod || [];
+    const listingsSeries = d.listingsPerPeriod || [];
+    const filterActivity = d.searchFilterActivity || [];
+    const priceStats = d.priceStatsByMakeModel || [];
+    const priceDrops = d.recentPriceDrops || [];
+    const segments = d.marketAndSellerSegments || {};
+    const bySellerType = segments.bySellerType || d.bySellerType || [];
+    const byMarketSegment = segments.byMarketSegment || d.byMarketSegment || [];
+    const userActivity = d.userActivityPerPeriod || {};
+    const registrations = userActivity.registrations || [];
+    const logins = userActivity.logins || [];
+    const actions = userActivity.actions || [];
+
+    return (
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          <h2 style={{ margin: 0 }}>
+            Sistemos analitika
+            {hasValue(d.cache) && <span className="badge cache" style={{ marginLeft: 8 }}>Šaltinis: {d.cache}</span>}
+          </h2>
+
+          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+            <label className="muted" style={{ fontSize: 13 }}>
+              Laikotarpio vienetas:{" "}
+              <select
+                value={analyticsParams.unit}
+                onChange={(e) => setAnalyticsParams((prev) => ({ ...prev, unit: e.target.value }))}
+              >
+                <option value="day">Diena</option>
+                <option value="week">Savaitė</option>
+                <option value="month">Mėnuo</option>
+              </select>
+            </label>
+
+            <label className="muted" style={{ fontSize: 13 }}>
+              Intervalas:{" "}
+              <select
+                value={analyticsParams.days}
+                onChange={(e) => setAnalyticsParams((prev) => ({ ...prev, days: Number(e.target.value) }))}
+              >
+                <option value={7}>Paskutinės 7 d.</option>
+                <option value={14}>Paskutinės 14 d.</option>
+                <option value={30}>Paskutinės 30 d.</option>
+                <option value={90}>Paskutinės 90 d.</option>
+              </select>
+            </label>
+
+            <button type="button" className="secondary" onClick={() => loadAnalytics(analyticsParams)}>
+              Atnaujinti
+            </button>
+          </div>
+        </div>
+
+        {analyticsLoading && <p className="muted" style={{ marginTop: 12 }}>Kraunami analitikos duomenys…</p>}
+        {analyticsError && <p className="form-error" role="alert">{analyticsError}</p>}
+
+        {/* Konversijos rodiklis: peržiūros -> mėgstamiausi */}
+        <div style={{ marginTop: 16 }}>
+          <h3>Peržiūrų konversija į mėgstamiausius ({analyticsParams.days} d.)</h3>
+          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+            <span className="badge">Peržiūros: {rate.views ?? 0}</span>
+            <span className="badge">Įdėta į mėgstamiausius: {rate.favoritesAdded ?? 0}</span>
+            <span className="badge">Konversija: {rate.favoriteRatePct ?? 0} %</span>
+          </div>
+        </div>
+
+        {/* Populiariausios markės */}
+        <h3 style={{ marginTop: 20 }}>Populiariausios markės (peržiūros / tel. paspaudimai)</h3>
+        <table>
+          <thead>
+            <tr><th>Markė</th><th>Peržiūros</th><th>Tel. paspaudimai</th></tr>
+          </thead>
+          <tbody>
+            {topMakesList.length > 0 ? topMakesList.map((r, idx) => (
+              <tr key={`${r._id || r.make || idx}`}>
+                <td>{r._id || r.make || "Nenurodyta"}</td>
+                <td>{r.views ?? 0}</td>
+                <td>{r.phoneClicks ?? 0}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan="3" className="muted">Duomenų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        {/* Vidutinė kaina pagal markę */}
+        <h3 style={{ marginTop: 20 }}>Kainų suvestinė pagal markę (aktyvūs skelbimai)</h3>
+        <table>
+          <thead>
+            <tr><th>Markė</th><th>Aktyvių skelbimų</th><th>Vidutinė kaina</th><th>Min. kaina</th><th>Maks. kaina</th></tr>
+          </thead>
+          <tbody>
+            {avgPriceList.length > 0 ? avgPriceList.map((r, idx) => (
+              <tr key={`${r._id || r.make || idx}`}>
+                <td>{r._id || r.make || "Nenurodyta"}</td>
+                <td>{r.listings ?? r.listingsCount ?? 0}</td>
+                <td>{hasValue(r.avgPrice) ? `${r.avgPrice} €` : ""}</td>
+                <td>{hasValue(r.minPrice) ? `${r.minPrice} €` : ""}</td>
+                <td>{hasValue(r.maxPrice) ? `${r.maxPrice} €` : ""}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan="5" className="muted">Duomenų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        {/* Peržiūros ir nauji skelbimai pagal laikotarpį */}
+        <h3 style={{ marginTop: 20 }}>Dinamika pagal laikotarpį ({analyticsParams.unit})</h3>
+        <div className="grid">
+          <div>
+            <h4>Peržiūros</h4>
+            <table>
+              <thead>
+                <tr><th>Laikotarpis</th><th>Peržiūros</th></tr>
+              </thead>
+              <tbody>
+                {viewsSeries.length > 0 ? viewsSeries.map((r, idx) => (
+                  <tr key={`${r._id || r.period || idx}`}>
+                    <td>{r._id || r.period}</td>
+                    <td>{r.views ?? 0}</td>
+                  </tr>
+                )) : (
+                  <tr><td colSpan="2" className="muted">Duomenų nėra</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div>
+            <h4>Nauji skelbimai</h4>
+            <table>
+              <thead>
+                <tr><th>Laikotarpis</th><th>Skelbimai</th></tr>
+              </thead>
+              <tbody>
+                {listingsSeries.length > 0 ? listingsSeries.map((r, idx) => (
+                  <tr key={`${r._id || r.period || idx}`}>
+                    <td>{r._id || r.period}</td>
+                    <td>{r.listings ?? 0}</td>
+                  </tr>
+                )) : (
+                  <tr><td colSpan="2" className="muted">Duomenų nėra</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Kainų dinamika pagal markę ir modelį */}
+        <h3 style={{ marginTop: 20 }}>Kainų dinamika pagal markę ir modelį</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Markė</th>
+              <th>Modelis</th>
+              <th>Skelbimų</th>
+              <th>Vid. kaina</th>
+              <th>Min. / Maks.</th>
+              <th>Atpiginta</th>
+              <th>Vid. nuolaida</th>
+            </tr>
+          </thead>
+          <tbody>
+            {priceStats.length > 0 ? priceStats.map((r, idx) => (
+              <tr key={`${r.make}-${r.model}-${idx}`}>
+                <td>{r.make}</td>
+                <td>{r.model}</td>
+                <td>{r.listingsCount ?? 0}</td>
+                <td>{hasValue(r.avgPrice) ? `${r.avgPrice} €` : ""}</td>
+                <td>{hasValue(r.minPrice) || hasValue(r.maxPrice) ? `${r.minPrice ?? ""} € / ${r.maxPrice ?? ""} €` : ""}</td>
+                <td>{r.priceDroppedCount ?? 0}</td>
+                <td>{hasValue(r.avgDiscountEur) ? `${r.avgDiscountEur} €` : ""}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan="7" className="muted">Duomenų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        {/* Naujausi kainų sumažėjimai */}
+        <h3 style={{ marginTop: 20 }}>Naujausi kainų sumažėjimai</h3>
+        <table>
+          <thead>
+            <tr><th>Skelbimas</th><th>Ankstesnė kaina</th><th>Dabartinė kaina</th><th>Pokytis</th><th>Data</th></tr>
+          </thead>
+          <tbody>
+            {priceDrops.length > 0 ? priceDrops.map((r, idx) => (
+              <tr key={`${r._id || idx}`}>
+                <td>{r.title || "Skelbimas"}</td>
+                <td>{hasValue(r.previousPrice) ? `${r.previousPrice} €` : ""}</td>
+                <td>{hasValue(r.price) ? `${r.price} €` : ""}</td>
+                <td>{hasValue(r.change) ? `${r.change} €` : ""}</td>
+                <td>{formatDate(r.changedAt)}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan="5" className="muted">Kainų sumažėjimų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        {/* Paieškos filtrų aktyvumas */}
+        <h3 style={{ marginTop: 20 }}>Paieškos filtrų aktyvumas ({analyticsParams.days} d.)</h3>
+        <table>
+          <thead>
+            <tr><th>Filtras</th><th>Reikšmė</th><th>Naudojimai</th><th>Vid. rezultatų</th><th>0 rezultatų</th></tr>
+          </thead>
+          <tbody>
+            {filterActivity.length > 0 ? filterActivity.map((r, idx) => (
+              <tr key={`${r.filterKey}-${r.filterValue}-${idx}`}>
+                <td>{r.filterKey}</td>
+                <td>{r.filterValue}</td>
+                <td>{r.uses ?? 0}</td>
+                <td>{r.avgResults ?? 0}</td>
+                <td>{r.zeroResultSearches ?? 0}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan="5" className="muted">Duomenų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        {/* Pardavėjų ir rinkos segmentai */}
+        <h3 style={{ marginTop: 20 }}>Pardavėjų ir rinkos segmentai</h3>
+        <h4>Pagal pardavėjo tipą</h4>
+        <table>
+          <thead>
+            <tr>
+              <th>Pardavėjo tipas</th>
+              <th>Viso skelbimų</th>
+              <th>Aktyvūs</th>
+              <th>Parduoti</th>
+              <th>Vid. kaina</th>
+              <th>Vid. įvertinimas</th>
+            </tr>
+          </thead>
+          <tbody>
+            {bySellerType.length > 0 ? bySellerType.map((r, idx) => (
+              <tr key={`${r.sellerType || idx}`}>
+                <td>{SELLER_TYPE_LABELS[r.sellerType] || r.sellerType}</td>
+                <td>{r.listingsCount ?? 0}</td>
+                <td>{r.activeListings ?? 0}</td>
+                <td>{r.soldListings ?? 0}</td>
+                <td>{hasValue(r.avgPrice) ? `${r.avgPrice} €` : ""}</td>
+                <td>{hasValue(r.avgSellerRating) ? `${r.avgSellerRating} / 5` : ""}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan="6" className="muted">Duomenų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        <h4 style={{ marginTop: 14 }}>Pagal rinkos segmentą (aktyvūs skelbimai)</h4>
+        <table>
+          <thead>
+            <tr>
+              <th>Kėbulas</th>
+              <th>Kuras</th>
+              <th>Varantieji</th>
+              <th>Būklė</th>
+              <th>Kiekis</th>
+              <th>Vid. kaina</th>
+              <th>Vid. rida</th>
+            </tr>
+          </thead>
+          <tbody>
+            {byMarketSegment.length > 0 ? byMarketSegment.map((r, idx) => (
+              <tr key={`${r.bodyType}-${r.fuel}-${r.drivetrain}-${r.condition}-${idx}`}>
+                <td>{BODY_LABELS[r.bodyType] || r.bodyType}</td>
+                <td>{FUEL_LABELS[r.fuel] || r.fuel}</td>
+                <td>{DRIVETRAIN_LABELS[r.drivetrain] || r.drivetrain}</td>
+                <td>{CONDITION_LABELS[r.condition] || r.condition}</td>
+                <td>{r.count ?? 0}</td>
+                <td>{hasValue(r.avgPrice) ? `${r.avgPrice} €` : ""}</td>
+                <td>{hasValue(r.avgMileage) ? `${r.avgMileage} km` : ""}</td>
+              </tr>
+            )) : (
+              <tr><td colSpan="7" className="muted">Duomenų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+
+        {/* Naudotojų aktyvumas pagal laikotarpį */}
+        <h3 style={{ marginTop: 20 }}>Naudotojų aktyvumas ({analyticsParams.unit}, {analyticsParams.days} d.)</h3>
+        <div className="grid">
+          <div>
+            <h4>Naujos registracijos</h4>
+            <table>
+              <thead>
+                <tr><th>Laikotarpis</th><th>Nauji naudotojai</th></tr>
+              </thead>
+              <tbody>
+                {registrations.length > 0 ? registrations.map((r, idx) => (
+                  <tr key={`${r._id || r.period || idx}`}>
+                    <td>{r._id || r.period}</td>
+                    <td>{r.newUsers ?? 0}</td>
+                  </tr>
+                )) : (
+                  <tr><td colSpan="2" className="muted">Duomenų nėra</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div>
+            <h4>Aktyvūs prisijungimai</h4>
+            <table>
+              <thead>
+                <tr><th>Laikotarpis</th><th>Prisijungimai</th></tr>
+              </thead>
+              <tbody>
+                {logins.length > 0 ? logins.map((r, idx) => (
+                  <tr key={`${r._id || r.period || idx}`}>
+                    <td>{r._id || r.period}</td>
+                    <td>{r.activeLogins ?? 0}</td>
+                  </tr>
+                )) : (
+                  <tr><td colSpan="2" className="muted">Duomenų nėra</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <h4 style={{ marginTop: 14 }}>Įvykiai pagal laikotarpį</h4>
+        <table>
+          <thead>
+            <tr><th>Laikotarpis</th><th>Viso įvykių</th><th>Detaliau pagal tipą</th></tr>
+          </thead>
+          <tbody>
+            {actions.length > 0 ? actions.map((r, idx) => {
+              const entries = Object.entries(r.eventsByType || {});
+              const summary = entries
+                .map(([k, v]) => `${EVENT_TYPE_LABELS[k] || k}: ${v}`)
+                .join(" · ");
+              return (
+                <tr key={`${r.period || r._id || idx}`}>
+                  <td>{r.period || r._id}</td>
+                  <td>{r.totalEvents ?? 0}</td>
+                  <td>{summary || "—"}</td>
+                </tr>
+              );
+            }) : (
+              <tr><td colSpan="3" className="muted">Duomenų nėra</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
   const availableModels = filters.make && MODELS_BY_MAKE[filters.make]
     ? MODELS_BY_MAKE[filters.make]
     : ALL_MODELS;
+
+  const currentPage = Number(listingsData.page) || Number(filters.page) || 1;
+  const totalPages = Math.max(1, Number(listingsData.pages) || 1);
+  const pageNumbers = getPageNumbers(currentPage, totalPages);
+  const selectedListing = selected?.listing;
+  const selectedSeller = selected?.seller;
+  const selectedImages = selectedListing ? getImageItems(selectedListing) : [];
 
   return (
     <div>
@@ -535,60 +1067,62 @@ export default function App() {
                 </select>
               </div>
 
-              <div className="row" style={{ marginTop: 10, justifyContent: "space-between", flexWrap: "wrap" }}>
-                <div className="row">
-                  <label htmlFor="sort-select"><strong>Rikiavimas:</strong></label>
-                  <select
-                    id="sort-select"
-                    value={filters.sort}
-                    onChange={(e) => setFilters({ ...filters, sort: e.target.value, page: 1 })}
-                  >
-                    <option value="newest">Naujausi skelbimai viršuje</option>
-                    <option value="oldest">Seniausi skelbimai viršuje</option>
-                    <option value="price_asc">Pigiausi viršuje</option>
-                    <option value="price_desc">Brangiausi viršuje</option>
-                    <option value="year_desc">Naujausi automobiliai viršuje</option>
-                    <option value="year_asc">Seniausi automobiliai viršuje</option>
-                  </select>
-
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => setFilters({
-                      q: "",
-                      make: "",
-                      model: "",
-                      yearMin: "",
-                      yearMax: "",
-                      priceMin: "",
-                      priceMax: "",
-                      fuel: "",
-                      bodyType: "",
-                      sort: "newest",
-                      page: 1
-                    })}
-                  >
-                    Išvalyti filtrus
-                  </button>
+              <div className="sort-bar" role="group" aria-label="Rikiavimo pasirinkimas">
+                <span className="sort-bar__title">Rikiavimas:</span>
+                <div className="sort-pills">
+                  {SORT_PRESETS.map((preset) => {
+                    const active = filters.sort === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`sort-pill ${active ? "sort-pill--active" : "secondary"}`}
+                        aria-pressed={active}
+                        onClick={() => setFilters({ ...filters, sort: preset.id, page: 1 })}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
                 </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setFilters({
+                    q: "",
+                    make: "",
+                    model: "",
+                    yearMin: "",
+                    yearMax: "",
+                    priceMin: "",
+                    priceMax: "",
+                    fuel: "",
+                    bodyType: "",
+                    sort: "newest",
+                    page: 1
+                  })}
+                >
+                  Išvalyti filtrus
+                </button>
+              </div>
 
-                <div>
-                  <span className="badge">Rasta: {listingsData.total}</span>
-                  {listingsData.cache && <span className="badge cache">Šaltinis: {listingsData.cache}</span>}
-                  {currentUser ? (
-                    <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
-                      const result = await api("/api/saved-searches", {
-                        method: "POST",
-                        body: JSON.stringify({
-                          name: `Paieška: ${filters.make || filters.model || filters.q || "visi"}`,
-                          filters
-                        })
-                      });
-                      if (result.error) setActionError(result.error);
-                      else { setActionError(""); alert("Paieška išsaugota!"); }
-                    }}>Išsaugoti paiešką</button>
-                  ) : <span className="muted" style={{ marginLeft: 8 }}>Prisijunkite, kad išsaugotumėte paiešką.</span>}
-                </div>
+              <div style={{ marginTop: 10 }}>
+                <span className="badge">Rasta: {listingsData.total}</span>
+                <span className="badge">Puslapis {currentPage} iš {totalPages}</span>
+                {listingsData.cache && <span className="badge cache">Šaltinis: {listingsData.cache}</span>}
+                {currentUser ? (
+                  <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
+                    const result = await api("/api/saved-searches", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        name: `Paieška: ${filters.make || filters.model || filters.q || "visi"}`,
+                        filters
+                      })
+                    });
+                    if (result.error) setActionError(result.error);
+                    else { setActionError(""); alert("Paieška išsaugota!"); }
+                  }}>Išsaugoti paiešką</button>
+                ) : <span className="muted" style={{ marginLeft: 8 }}>Prisijunkite, kad išsaugotumėte paiešką.</span>}
               </div>
             </div>
 
@@ -599,7 +1133,7 @@ export default function App() {
                   <div className="listing-item-info">
                     <h3>{l.title} ({l.year})</h3>
                     <div className="price">{l.price} €</div>
-                    <p>{l.mileage} km · {FUEL_LABELS[l.fuel] || l.fuel} · {l.gearbox} · {BODY_LABELS[l.bodyType] || l.bodyType} · {l.location?.city}</p>
+                    <p>{l.mileage} km · {FUEL_LABELS[l.fuel] || l.fuel} · {GEARBOX_LABELS[l.gearbox] || l.gearbox} · {BODY_LABELS[l.bodyType] || l.bodyType} · {l.location?.city}</p>
                     <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
                     <div className="row">
                       <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
@@ -617,6 +1151,56 @@ export default function App() {
                 </div>
               ))}
             </div>
+
+            {listingsData.total > 0 && (
+              <nav className="card pagination" aria-label="Puslapiavimas">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={currentPage <= 1}
+                  onClick={() => goToPage(currentPage - 1)}
+                >
+                  ← Ankstesnis
+                </button>
+
+                <div className="pagination__pages">
+                  {pageNumbers.map((item) => {
+                    if (typeof item === "string") {
+                      return (
+                        <span key={item} className="pagination__ellipsis" aria-hidden="true">
+                          …
+                        </span>
+                      );
+                    }
+                    const isCurrent = item === currentPage;
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        className={isCurrent ? "pagination__btn--active" : "secondary"}
+                        aria-current={isCurrent ? "page" : undefined}
+                        onClick={() => goToPage(item)}
+                      >
+                        {item}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => goToPage(currentPage + 1)}
+                >
+                  Kitas →
+                </button>
+
+                <span className="muted pagination__summary">
+                  Puslapis {currentPage} iš {totalPages} (iš viso {listingsData.total} įrašų)
+                </span>
+              </nav>
+            )}
           </>
         )}
 
@@ -635,42 +1219,99 @@ export default function App() {
           </form>
         )}
 
-        {tab === "browse" && selected && !editingListingId && (
+        {tab === "browse" && selectedListing && !editingListingId && (
           <div className="card">
             <button className="secondary" onClick={() => { setSelected(null); setDetailError(""); setEditingListingId(""); }}>← Grįžti į sąrašą</button>
-            <h2>{selected.listing.title} ({selected.listing.year} m.)</h2>
-            <div className="price">{selected.listing.price} €</div>
-            <p>{selected.listing.description}</p>
-            <p>
-              <span className="badge">Rida: {selected.listing.mileage} km</span>
-              <span className="badge">Kuras: {FUEL_LABELS[selected.listing.fuel] || selected.listing.fuel}</span>
-              <span className="badge">Kėbulas: {BODY_LABELS[selected.listing.bodyType] || selected.listing.bodyType}</span>
-              <span className="badge">Miestas: {selected.listing.location?.city}</span>
-              <span className="badge">Peržiūros: {selected.listing.viewsCount}</span>
+            <h2>{selectedListing.title} ({selectedListing.year} m.)</h2>
+            <div className="price">
+              {selectedListing.price} {selectedListing.currency || "EUR"}
+            </div>
+
+            <p style={{ marginTop: 8 }}>
+              {hasValue(selectedListing.make) && <span className="badge">Markė: {selectedListing.make}</span>}
+              {hasValue(selectedListing.model) && <span className="badge">Modelis: {selectedListing.model}</span>}
+              {hasValue(selectedListing.mileage) && <span className="badge">Rida: {selectedListing.mileage} km</span>}
+              {hasValue(selectedListing.fuel) && <span className="badge">Kuras: {FUEL_LABELS[selectedListing.fuel] || selectedListing.fuel}</span>}
+              {hasValue(selectedListing.gearbox) && <span className="badge">Pavaros: {GEARBOX_LABELS[selectedListing.gearbox] || selectedListing.gearbox}</span>}
+              {hasValue(selectedListing.bodyType) && <span className="badge">Kėbulas: {BODY_LABELS[selectedListing.bodyType] || selectedListing.bodyType}</span>}
+              {hasValue(selectedListing.location?.city) && <span className="badge">Miestas: {selectedListing.location.city}</span>}
+              {hasValue(selectedListing.status) && <span className="badge">Būsena: {STATUS_LABELS[selectedListing.status] || selectedListing.status}</span>}
+              {hasValue(selectedListing.viewsCount) && <span className="badge">Peržiūros: {selectedListing.viewsCount}</span>}
+              {hasValue(selectedListing.favoritesCount) && <span className="badge">Įsiminimai: {selectedListing.favoritesCount}</span>}
             </p>
 
+            {selectedImages.length > 0 && (
+              <div style={{ margin: "16px 0" }}>
+                <h4>Nuotraukos ({selectedImages.length})</h4>
+                <div className="grid">
+                  {selectedImages.map((img, idx) => (
+                    <div key={`${img.url}-${idx}`} className="card" style={{ marginBottom: 0, padding: 8 }}>
+                      <img
+                        src={img.url}
+                        alt={`${selectedListing.title} nuotrauka ${idx + 1}`}
+                        style={{ width: "100%", height: 190, objectFit: "cover", borderRadius: 6, display: "block" }}
+                        loading="lazy"
+                      />
+                      <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+                        Nr. {idx + 1}{img.isMain ? " · Pagrindinė" : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ margin: "16px 0" }}>
+              <h4>Aprašymas</h4>
+              <p style={{ whiteSpace: "pre-line" }}>
+                {selectedListing.description || "Aprašymas nepateiktas."}
+              </p>
+            </div>
+
+            <div style={{ margin: "16px 0" }}>
+              <h4>Visi skelbimo duomenys</h4>
+              {renderListingSpecs(selectedListing)}
+            </div>
+
+            {selectedSeller && (
+              <div className="card" style={{ background: "#f8fafc", margin: "16px 0" }}>
+                <h4>Pardavėjas</h4>
+                <p style={{ margin: "4px 0" }}>
+                  <strong>{selectedSeller.firstName} {selectedSeller.lastName}</strong>
+                  {selectedSeller.sellerType === "company" && selectedSeller.companyName ? ` (${selectedSeller.companyName})` : ""}
+                  {selectedSeller.sellerType ? ` · ${selectedSeller.sellerType === "company" ? "Įmonė" : "Privatus"}` : ""}
+                  {selectedSeller.city ? ` · ${selectedSeller.city}` : ""}
+                </p>
+                {hasValue(selectedSeller.ratingAvg) && (
+                  <p className="muted" style={{ margin: "4px 0", fontSize: 13 }}>
+                    Įvertinimas: {selectedSeller.ratingAvg} / 5 ({selectedSeller.ratingCount || 0} atsiliepimų)
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="row" style={{ margin: "12px 0" }}>
-              {currentUser?._id !== selected.listing.sellerId && (
+              {currentUser?._id !== selectedListing.sellerId && (
                 <button onClick={async () => {
-                  const r = await api(`/api/listings/${selected.listing._id}/phone-click`, { method: "POST" });
+                  const r = await api(`/api/listings/${selectedListing._id}/phone-click`, { method: "POST" });
                   if (r.error) setActionError(r.error);
                   else setPhoneShown(r.phone);
                 }}>{phoneShown || "Rodyti telefono numerį"}</button>
               )}
 
-              {currentUser?._id === selected.listing.sellerId && (
+              {currentUser?._id === selectedListing.sellerId && (
                 <>
-                  <button className="secondary" onClick={() => startEditing(selected.listing)}>Redaguoti skelbimą</button>
-                  <button className="secondary" onClick={() => handleDropPrice(selected.listing)}>Sumažinti kainą 500 €</button>
+                  <button className="secondary" onClick={() => startEditing(selectedListing)}>Redaguoti skelbimą</button>
+                  <button className="secondary" onClick={() => handleDropPrice(selectedListing)}>Sumažinti kainą 500 €</button>
                   <button className="secondary" onClick={async () => {
-                    const r = await api(`/api/listings/${selected.listing._id}/renew`, { method: "POST" });
+                    const r = await api(`/api/listings/${selectedListing._id}/renew`, { method: "POST" });
                     if (r.error) { setActionError(r.error); return; }
                     setActionError("");
                     alert("Pratęsta 30 dienų!");
-                    openListing(selected.listing._id);
+                    openListing(selectedListing._id);
                   }}>Pratęsti 30 d.</button>
                   <button className="danger" onClick={async () => {
-                    const r = await api(`/api/listings/${selected.listing._id}/sold`, { method: "POST" });
+                    const r = await api(`/api/listings/${selectedListing._id}/sold`, { method: "POST" });
                     if (r.error) { setActionError(r.error); return; }
                     setActionError("");
                     setSelected(null);
@@ -679,9 +1320,9 @@ export default function App() {
                 </>
               )}
 
-              {currentUser && currentUser._id !== selected.listing.sellerId && (
+              {currentUser && currentUser._id !== selectedListing.sellerId && (
                 <button className="danger" onClick={async () => {
-                  const r = await api(`/api/listings/${selected.listing._id}/report`, {
+                  const r = await api(`/api/listings/${selectedListing._id}/report`, {
                     method: "POST",
                     body: JSON.stringify({ reason: "wrong_info", description: "Įtartina rida" })
                   });
@@ -693,19 +1334,26 @@ export default function App() {
 
             <h4>Kainos pokyčių istorija</h4>
             <ul>
-              {selected.listing.priceHistory?.map((h, idx) => (
-                <li key={idx}>{new Date(h.changedAt).toLocaleDateString()} — <strong>{h.price} €</strong></li>
-              ))}
+              {selectedListing.priceHistory?.map((h, idx) => {
+                const prevPrice = idx > 0 ? selectedListing.priceHistory[idx - 1].price : null;
+                const diff = prevPrice !== null ? h.price - prevPrice : 0;
+                return (
+                  <li key={idx}>
+                    {formatDate(h.changedAt)} — <strong>{h.price} {selectedListing.currency || "EUR"}</strong>
+                    {diff !== 0 ? ` (${diff > 0 ? `+${diff}` : diff} ${selectedListing.currency || "EUR"})` : ""}
+                  </li>
+                );
+              })}
             </ul>
 
-            {currentUser && currentUser._id !== selected.listing.sellerId ? (
+            {currentUser && currentUser._id !== selectedListing.sellerId ? (
               <div style={{ marginTop: 12 }}>
-                <h4>Parašyti pardavėjui ({selected.seller?.firstName})</h4>
+                <h4>Parašyti pardavėjui ({selectedSeller?.firstName})</h4>
                 <div className="row">
                   <input style={{ flex: 1 }} placeholder="Jūsų žinutė..." value={msgText} onChange={(e) => setMsgText(e.target.value)} />
                   <button onClick={async () => {
                     if (!msgText) return;
-                    const r = await api(`/api/listings/${selected.listing._id}/messages`, {
+                    const r = await api(`/api/listings/${selectedListing._id}/messages`, {
                       method: "POST",
                       body: JSON.stringify({ text: msgText })
                     });
@@ -814,30 +1462,7 @@ export default function App() {
           </div>
         )}
 
-        {tab === "analytics" && analytics && (
-          <div className="card">
-            <h2>Sistemos analitika <span className="badge cache">Šaltinis: {analytics.cache}</span></h2>
-            <h3>Populiariausios markės (peržiūros / tel. paspaudimai)</h3>
-            <table>
-              <thead><tr><th>Markė</th><th>Peržiūros</th><th>Tel. paspaudimai</th></tr></thead>
-              <tbody>
-                {analytics.topMakes?.map((r) => (
-                  <tr key={r._id}><td>{r._id}</td><td>{r.views}</td><td>{r.phoneClicks}</td></tr>
-                ))}
-              </tbody>
-            </table>
-
-            <h3 style={{ marginTop: 20 }}>Vidutinė kaina pagal markę</h3>
-            <table>
-              <thead><tr><th>Markė</th><th>Aktyvių skelbimų</th><th>Vidutinė kaina</th></tr></thead>
-              <tbody>
-                {analytics.avgPriceByMake?.map((r) => (
-                  <tr key={r._id}><td>{r._id}</td><td>{r.listings}</td><td>{r.avgPrice} €</td></tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {tab === "analytics" && renderAnalytics()}
 
         {tab === "admin" && (
           <div className="card">
