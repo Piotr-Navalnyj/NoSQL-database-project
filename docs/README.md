@@ -1,66 +1,60 @@
-# API dokumentacija
+# API ir vietinis paleidimas
 
-Šio projekto REST API dokumentacija pateikiama OpenAPI 3.0 standartiniu formatu:
+REST API aprašyta OpenAPI 3.0 specifikacijoje: [openapi.json](./openapi.json).
+Ją galima atidaryti Swagger Editor arba importuoti į Postman.
 
-- [openapi.json](./openapi.json)
+## Paleidimas demonstracijai
 
-OpenAPI failą galima atidaryti Swagger Editor svetainėje arba importuoti į Postman.
-
-## Veikimo reikalavimai
-
-Reikia palikti veikiančius MongoDB, Redis ir Elasticsearch servisus. Vietiniam paleidimui:
+Reikalingas Docker Desktop ir Node.js. Iš repozitorijos šakninio katalogo:
 
 ```powershell
-docker compose up -d
+docker compose up --build -d
+cd frontend
+npm ci
+npm run dev
 ```
 
-Backend vyksta adresu `http://localhost:3000`, o sveikatos patikrinimas yra:
+Atidarykite `http://localhost:5173`. Vite `/api` užklausas perduoda API adresu
+`http://localhost:3000`. Compose paleidžia backend, MongoDB, Redis ir Elasticsearch.
 
-```text
-GET /api/health
+Compose nustato `SEED_DEMO_DATA=true`; backend paleidimo metu idempotentiškai
+paruošia testinius duomenis ir Elasticsearch paieškos indeksą.
+
+| Rolė | El. paštas | Slaptažodis |
+|---|---|---|
+| Pirkėjas | `pirkejas@example.test` | `AutoportalasDemo2026!` |
+| Privatus pardavėjas | `pardavejas@example.test` | `AutoportalasDemo2026!` |
+| Įmonės pardavėjas | `imone@example.test` | `AutoportalasDemo2026!` |
+| Administratorius | `admin@example.test` | `AutoportalasDemo2026!` |
+
+Tai tik vietinės demonstracijos paskyros. Jų nenaudokite produkcinėje aplinkoje.
+Naujos registracijos metu administratorius nepriskiriamas; administratoriaus rolė
+skirta tik iš anksto sukurtai demo paskyrai.
+
+Sveikatos patikrinimas: `GET http://localhost:3000/api/health`.
+Autentifikuotiems API veiksmams siųskite antraštę
+`x-session-token: <žetonas>`. Registracijos ir prisijungimo atsakyme pateikiami
+`token` ir vartotojo objektas.
+
+## Sustabdymas ir duomenų atkūrimas
+
+```powershell
+docker compose down
 ```
 
-## Autentifikacija
+Norėdami ištrinti MongoDB, Redis ir Elasticsearch duomenų tomus ir iš naujo
+įkelti demo duomenis:
 
-Registracijos ir prisijungimo atsakyme gaunamas sesijos žetonas. Jį reikėtų siųsti antrašte:
-
-```text
-x-session-token: <žetonas>
+```powershell
+docker compose down -v
+docker compose up --build -d
 ```
 
-Vartotojo veiksmai yra apsaugoti `requireAuth`, pardavėjo veiksmai – `requireSeller`, o administratoriaus veiksmai – `requireAdmin`.
-
-## Pagrindinės endpoint'ų grupės
-
-| Grupė | Maršrutai |
-|---|---|
-| Sveikata | `GET /api/health` |
-| Autentifikacija | `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me` |
-| Skelbimai | `GET/POST /api/listings`, `GET/PATCH/DELETE /api/listings/{id}`, pardavimo ir pratęsimo veiksmai |
-| Paieška ir patarimai | filtruojama paieška, panašūs skelbimai, išsaugotos paieškos |
-| Pokalbiai ir žinutės | konversacijų kūrimas, žinučių siuntimas ir skaitymas |
-| Mėgstamiausi | `GET/POST/DELETE /api/favorites` |
-| Atsiliepimai ir skundai | pardavėjų vertinimas, skelbimų skundimas |
-| Pranešimai | vartotojo pranešimų sąrašas ir skaitymo būsena |
-| Analitika | `GET /api/analytics/overview` ir kitų analitikos filtrų endpoints |
-| Administratorius | skundų sąrašas ir sprendimų priėmimas |
-
-Tikslių metodų, užklausų ir atsakymų struktūra pateikiama OpenAPI faile.
-
-## Lokalių testų paleidimas
-
-Backend testai:
+## Testai
 
 ```powershell
 cd backend
 npm.cmd test
-```
-
-Frontend gamybinis build'as:
-
-```powershell
-cd frontend
+cd ..\frontend
 npm.cmd run build
 ```
-
-Testai apima MongoDB JSON schemos struktūrą ir pagrindinių API dokumentacijos maršrutų sutapimą su backend šaltiniu.

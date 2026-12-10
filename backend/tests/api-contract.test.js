@@ -38,21 +38,34 @@ test("OpenAPI document is valid JSON and documents core API routes", async () =>
   }
 });
 
-test("documented core routes exist in backend source", async () => {
+test("OpenAPI paths and methods match all backend routes", async () => {
   const serverSource = await readFile(new URL("src/server.js", backendRoot), "utf8");
+  const openApiSource = await readFile(new URL("docs/openapi.json", repoRoot), "utf8");
+  const openApi = JSON.parse(openApiSource);
 
-  for (const route of [
-    "/api/health",
-    "/api/auth/register",
-    "/api/auth/login",
-    "/api/listings",
-    "/api/favorites",
-    "/api/conversations",
-    "/api/listings/:id/report",
-    "/api/analytics/overview",
-    "/api/admin/reports"
-  ]) {
-    assert.ok(serverSource.includes(`"${route}`) || serverSource.includes(`"${route}/`),
-      `Route missing from server source: ${route}`);
-  }
+  const routePattern = /app\.(get|post|patch|put|delete)\(\s*"([^"]+)"/g;
+  const sourceRoutes = [...serverSource.matchAll(routePattern)].map(([, method, path]) =>
+    `${path.replace(/:([A-Za-z0-9_]+)/g, "{$1}")} ${method}`
+  ).sort();
+  const documentedRoutes = Object.entries(openApi.paths)
+    .flatMap(([path, operations]) =>
+      Object.keys(operations)
+        .filter((method) => ["get", "post", "patch", "put", "delete"].includes(method))
+        .map((method) => `${path} ${method}`)
+    )
+    .sort();
+
+  assert.deepEqual(documentedRoutes, sourceRoutes);
+});
+
+test("registration is documented to return a session and excludes admin self-assignment", async () => {
+  const serverSource = await readFile(new URL("src/server.js", backendRoot), "utf8");
+  const openApi = JSON.parse(await readFile(new URL("docs/openapi.json", repoRoot), "utf8"));
+  const register = openApi.paths["/api/auth/register"].post;
+
+  assert.equal(register.responses["201"].content["application/json"].schema.$ref,
+    "#/components/schemas/SessionResponse");
+  assert.match(serverSource, /res\.status\(201\)\.json\(\{ token, user:/);
+  assert.match(serverSource, /requestedCaps\.includes\("admin"\)/);
+  assert.doesNotMatch(serverSource, /x-user-id/);
 });
