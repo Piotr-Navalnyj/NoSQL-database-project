@@ -2,25 +2,44 @@ import React, { useEffect, useState } from "react";
 
 export default function App() {
   const [tab, setTab] = useState("browse");
-  const [users, setUsers] = useState([]);
   const [currentUser, setCurrentUser] = useState(null);
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(() => localStorage.getItem("sessionToken") || "");
+  const [authReady, setAuthReady] = useState(() => !localStorage.getItem("sessionToken"));
+  const [authMode, setAuthMode] = useState("login");
+  const [showAuth, setShowAuth] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authForm, setAuthForm] = useState({
+    firstName: "", lastName: "", email: "", password: "", phone: "", city: ""
+  });
+  const [actionError, setActionError] = useState("");
 
-  // Paieška (FR4)
+  // Paieška
   const [filters, setFilters] = useState({ q: "", make: "", fuel: "", priceMax: "", yearMin: "", sort: "newest", page: 1 });
   const [listingsData, setListingsData] = useState({ items: [], total: 0, pages: 1, cache: "" });
 
   // Detalus skelbimas
   const [selected, setSelected] = useState(null);
   const [similar, setSimilar] = useState([]);
+  const [detailError, setDetailError] = useState("");
+  const [loadingListing, setLoadingListing] = useState(false);
   const [phoneShown, setPhoneShown] = useState("");
   const [msgText, setMsgText] = useState("");
+  const [editingListingId, setEditingListingId] = useState("");
+  const [editCar, setEditCar] = useState(null);
+  const [myListings, setMyListings] = useState([]);
 
-  // Naujas skelbimas (FR2)
+  // Naujas skelbimas
   const [newCar, setNewCar] = useState({
-    make: "Audi", model: "A4", year: 2018, price: 11500, mileage: 145000,
-    fuel: "diesel", gearbox: "automatic", bodyType: "wagon", city: "Vilnius",
-    description: "Tvarkingas automobilis su serviso istorija."
+    make: "",
+    model: "",
+    year: "",
+    price: "",
+    mileage: "",
+    fuel: "diesel",
+    gearbox: "automatic",
+    bodyType: "wagon",
+    city: "",
+    description: ""
   });
 
   // Analitika, mėgstamiausi, pokalbiai, admin
@@ -42,12 +61,35 @@ export default function App() {
   };
 
   useEffect(() => {
-    api("/api/users").then((list) => {
-      setUsers(list);
-      const jonas = list.find((u) => u.email === "jonas.kazlauskas@gmail.com") || list[0];
-      if (jonas) loginAs(jonas.email);
+    if (!token) return;
+    api("/api/auth/me").then((user) => {
+      if (user._id) {
+        setCurrentUser(user);
+      } else {
+        localStorage.removeItem("sessionToken");
+        setToken("");
+      }
+      setAuthReady(true);
+    }).catch(() => {
+      localStorage.removeItem("sessionToken");
+      setToken("");
+      setAuthReady(true);
     });
   }, []);
+
+  useEffect(() => {
+    if (token) localStorage.setItem("sessionToken", token);
+    else localStorage.removeItem("sessionToken");
+  }, [token]);
+
+  useEffect(() => {
+    if (!showAuth) return undefined;
+    function closeOnEscape(event) {
+      if (event.key === "Escape") setShowAuth(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [showAuth]);
 
   useEffect(() => {
     if (tab === "browse") loadListings();
@@ -55,18 +97,47 @@ export default function App() {
     if (tab === "favorites" && token) api("/api/favorites").then(setFavorites);
     if (tab === "messages" && token) api("/api/conversations").then(setConversations);
     if (tab === "admin" && token) api("/api/admin/reports").then(setReports);
+    if (tab === "myListings" && token) api("/api/users/me/listings").then(setMyListings);
   }, [tab, filters, token]);
 
-  async function loginAs(email) {
-    const res = await fetch("/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email })
-    });
-    const data = await res.json();
-    if (data.token) {
-      setToken(data.token);
-      setCurrentUser(data.user);
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    setAuthError("");
+    try {
+      const data = await api(`/api/auth/${authMode === "login" ? "login" : "register"}`, {
+        method: "POST",
+        body: JSON.stringify(authForm)
+      });
+      if (data.token) {
+        localStorage.setItem("sessionToken", data.token);
+        setToken(data.token);
+        setCurrentUser(data.user);
+        setAuthReady(true);
+        setShowAuth(false);
+        setAuthForm({ ...authForm, password: "" });
+      } else {
+        setAuthError(data.error || "Nepavyko prisijungti");
+      }
+    } catch (error) {
+      setAuthError(error.message || "Nepavyko prisijungti prie serverio");
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch (error) {
+      setActionError(error.message || "Atsijungimo užklausa nepavyko");
+    } finally {
+      localStorage.removeItem("sessionToken");
+      setToken("");
+      setCurrentUser(null);
+      setTab("browse");
+      setSelected(null);
+      setEditingListingId("");
+      setEditCar(null);
+      setAuthForm({ ...authForm, password: "" });
+      setShowAuth(false);
     }
   }
 
@@ -79,16 +150,79 @@ export default function App() {
 
   async function openListing(id) {
     setPhoneShown("");
-    const data = await api(`/api/listings/${id}`);
-    setSelected(data);
-    const sim = await api(`/api/listings/${id}/similar`);
-    setSimilar(sim.items || []);
+    setSelected(null);
+    setSimilar([]);
+    setDetailError("");
+    setLoadingListing(true);
+    try {
+      const data = await api(`/api/listings/${id}`);
+      if (!data.listing) {
+        setDetailError(data.error || "Nepavyko įkelti skelbimo.");
+        return;
+      }
+      setSelected(data);
+      try {
+        const sim = await api(`/api/listings/${id}/similar`);
+        if (sim.error) throw new Error(sim.error);
+        setSimilar(Array.isArray(sim.items) ? sim.items : []);
+      } catch (error) {
+        setDetailError(`Skelbimas įkeltas, bet panašių skelbimų gauti nepavyko: ${error.message}`);
+      }
+    } catch (error) {
+      setSelected(null);
+      setDetailError(error.message || "Nepavyko įkelti skelbimo.");
+    } finally {
+      setLoadingListing(false);
+    }
   }
 
   async function handleCreateListing(e) {
     e.preventDefault();
-    await api("/api/listings", { method: "POST", body: JSON.stringify(newCar) });
+    const data = await api("/api/listings", { method: "POST", body: JSON.stringify(newCar) });
+    if (data.error) {
+      setActionError(data.error);
+      return;
+    }
+    setActionError("");
+    setNewCar({
+      make: "", model: "", year: "", price: "", mileage: "",
+      fuel: "diesel", gearbox: "automatic", bodyType: "wagon", city: "", description: ""
+    });
     setTab("browse");
+  }
+
+  async function handleUpdateListing(e) {
+    e.preventDefault();
+    const data = await api(`/api/listings/${editingListingId}`, {
+      method: "PATCH",
+      body: JSON.stringify(editCar)
+    });
+    if (data.error) {
+      setActionError(data.error);
+      return;
+    }
+    setActionError("");
+    setEditingListingId("");
+    setEditCar(null);
+    await openListing(editingListingId);
+    api("/api/users/me/listings").then(setMyListings);
+  }
+
+  function startEditing(listing) {
+    setEditingListingId(listing._id);
+    setEditCar({
+      make: listing.make,
+      model: listing.model,
+      year: listing.year,
+      price: listing.price,
+      mileage: listing.mileage,
+      fuel: listing.fuel,
+      gearbox: listing.gearbox,
+      bodyType: listing.bodyType,
+      city: listing.location?.city || "",
+      description: listing.description || ""
+    });
+    setActionError("");
   }
 
   async function handleDropPrice(listing) {
@@ -110,31 +244,123 @@ export default function App() {
     a.click();
   }
 
+  function renderCarFields(car, setCar) {
+    return (
+      <>
+        <div className="filters">
+          <input placeholder="Markė" value={car.make} onChange={(e) => setCar({ ...car, make: e.target.value })} required />
+          <input placeholder="Modelis" value={car.model} onChange={(e) => setCar({ ...car, model: e.target.value })} required />
+          <input type="number" placeholder="Metai" value={car.year} onChange={(e) => setCar({ ...car, year: e.target.value })} required />
+          <input type="number" placeholder="Kaina €" value={car.price} onChange={(e) => setCar({ ...car, price: e.target.value })} required />
+          <input type="number" placeholder="Rida km" value={car.mileage} onChange={(e) => setCar({ ...car, mileage: e.target.value })} required />
+          <select value={car.fuel} onChange={(e) => setCar({ ...car, fuel: e.target.value })}>
+            <option value="diesel">Dyzelinas</option>
+            <option value="petrol">Benzinas</option>
+            <option value="hybrid">Hibridas</option>
+            <option value="electric">Elektra</option>
+          </select>
+          <select value={car.gearbox} onChange={(e) => setCar({ ...car, gearbox: e.target.value })}>
+            <option value="automatic">Automatinė</option>
+            <option value="manual">Mechaninė</option>
+          </select>
+          <select value={car.bodyType} onChange={(e) => setCar({ ...car, bodyType: e.target.value })}>
+            <option value="sedan">Sedanas</option>
+            <option value="hatchback">Hečbekas</option>
+            <option value="wagon">Universalas</option>
+            <option value="suv">Visureigis</option>
+            <option value="coupe">Kupė</option>
+            <option value="convertible">Kabrioletas</option>
+            <option value="minivan">Mikroautobusas</option>
+            <option value="pickup">Pikapas</option>
+          </select>
+          <input placeholder="Miestas" value={car.city} onChange={(e) => setCar({ ...car, city: e.target.value })} />
+        </div>
+        <textarea
+          style={{ width: "100%", marginTop: 10 }}
+          rows="3"
+          placeholder="Aprašymas"
+          value={car.description}
+          onChange={(e) => setCar({ ...car, description: e.target.value })}
+        />
+      </>
+    );
+  }
+
   return (
     <div>
       <header>
         <h1>Autoportalas</h1>
         <nav>
-          <button className={tab === "browse" ? "" : "secondary"} onClick={() => { setSelected(null); setTab("browse"); }}>Skelbimai</button>
-          <button className={tab === "create" ? "" : "secondary"} onClick={() => setTab("create")}>+ Įdėti skelbimą</button>
-          <button className={tab === "favorites" ? "" : "secondary"} onClick={() => setTab("favorites")}>Mėgstamiausi</button>
-          <button className={tab === "messages" ? "" : "secondary"} onClick={() => setTab("messages")}>Žinutės</button>
+          <button className={tab === "browse" ? "" : "secondary"} onClick={() => { setSelected(null); setDetailError(""); setTab("browse"); }}>Skelbimai</button>
+          {currentUser && (
+            <>
+              <button className={tab === "create" ? "" : "secondary"} onClick={() => setTab("create")}>+ Įdėti skelbimą</button>
+              <button className={tab === "myListings" ? "" : "secondary"} onClick={() => setTab("myListings")}>Mano skelbimai</button>
+              <button className={tab === "favorites" ? "" : "secondary"} onClick={() => setTab("favorites")}>Mėgstamiausi</button>
+              <button className={tab === "messages" ? "" : "secondary"} onClick={() => setTab("messages")}>Žinutės</button>
+            </>
+          )}
           <button className={tab === "analytics" ? "" : "secondary"} onClick={() => setTab("analytics")}>Analitika</button>
           {currentUser?.role === "admin" && (
             <button className={tab === "admin" ? "" : "secondary"} onClick={() => setTab("admin")}>Admin skundai</button>
           )}
         </nav>
         <div className="row">
-          <select value={currentUser?.email || ""} onChange={(e) => loginAs(e.target.value)}>
-            {users.filter((u) => u.status === "active").map((u) => (
-              <option key={u._id} value={u.email}>{u.firstName} {u.lastName} ({u.role})</option>
-            ))}
-          </select>
-          <button className="secondary" onClick={downloadArchive}>Mano archyvas (FR11)</button>
+          {currentUser ? (
+            <>
+              <span>{currentUser.firstName} {currentUser.lastName}</span>
+              <button className="secondary" onClick={downloadArchive}>Mano archyvas</button>
+              <button className="secondary" onClick={handleLogout}>Atsijungti</button>
+            </>
+          ) : (
+            <>
+              <button onClick={() => { setAuthMode("login"); setShowAuth(true); }}>Prisijungti</button>
+              <button className="secondary" onClick={() => { setAuthMode("register"); setShowAuth(true); }}>Registruotis</button>
+            </>
+          )}
         </div>
       </header>
 
       <main>
+        {showAuth && authReady && !currentUser && (
+          <div className="auth-backdrop" onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowAuth(false);
+          }}>
+            <form className="card auth-card auth-modal" onSubmit={handleAuthSubmit}
+              role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title">
+              <button type="button" className="auth-close secondary" aria-label="Uždaryti"
+                onClick={() => setShowAuth(false)}>×</button>
+              <h2 id="auth-dialog-title">{authMode === "login" ? "Prisijungti" : "Sukurti paskyrą"}</h2>
+              {authMode === "register" && (
+                <div className="filters">
+                  <input placeholder="Vardas" autoComplete="given-name" value={authForm.firstName} onChange={(e) => setAuthForm({ ...authForm, firstName: e.target.value })} required />
+                  <input placeholder="Pavardė" autoComplete="family-name" value={authForm.lastName} onChange={(e) => setAuthForm({ ...authForm, lastName: e.target.value })} required />
+                  <input placeholder="Telefonas (nebūtina)" autoComplete="tel" value={authForm.phone} onChange={(e) => setAuthForm({ ...authForm, phone: e.target.value })} />
+                  <input placeholder="Miestas (nebūtina)" autoComplete="address-level2" value={authForm.city} onChange={(e) => setAuthForm({ ...authForm, city: e.target.value })} />
+                </div>
+              )}
+              <div className="filters auth-fields">
+                <input type="email" placeholder="El. paštas" autoComplete="email" value={authForm.email}
+                  onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} required />
+                <input type="password" placeholder="Slaptažodis" autoComplete={authMode === "login" ? "current-password" : "new-password"}
+                  minLength={authMode === "register" ? 8 : undefined} value={authForm.password}
+                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} required />
+              </div>
+              {authError && <p className="form-error" role="alert">{authError}</p>}
+              <div className="row">
+                <button type="submit">{authMode === "login" ? "Prisijungti" : "Registruotis"}</button>
+                <button type="button" className="secondary" onClick={() => {
+                  setAuthMode(authMode === "login" ? "register" : "login");
+                  setAuthError("");
+                }}>{authMode === "login" ? "Sukurti paskyrą" : "Jau turiu paskyrą"}</button>
+                <button type="button" className="secondary" onClick={() => setShowAuth(false)}>Tęsti naršymą</button>
+              </div>
+            </form>
+          </div>
+        )}
+        {detailError && <div className="card form-error" role="alert">{detailError}</div>}
+        {loadingListing && <div className="card" role="status">Kraunamas skelbimas…</div>}
+        {actionError && <div className="card form-error" role="alert">{actionError}</div>}
         {tab === "browse" && !selected && (
           <>
             <div className="card">
@@ -168,10 +394,12 @@ export default function App() {
               <div style={{ marginTop: 10 }}>
                 <span className="badge">Rasta: {listingsData.total}</span>
                 {listingsData.cache && <span className="badge cache">Šaltinis: {listingsData.cache}</span>}
-                <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
-                  await api("/api/saved-searches", { method: "POST", body: JSON.stringify({ name: `Paieška: ${filters.make || filters.q || "visi"}`, filters }) });
-                  alert("Paieška išsaugota (FR8)!");
-                }}>Išsaugoti paiešką</button>
+                {currentUser ? (
+                  <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
+                    const result = await api("/api/saved-searches", { method: "POST", body: JSON.stringify({ name: `Paieška: ${filters.make || filters.q || "visi"}`, filters }) });
+                    alert(result.error || "Paieška išsaugota!");
+                  }}>Išsaugoti paiešką</button>
+                ) : <span className="muted">Prisijunkite, kad išsaugotumėte paiešką.</span>}
               </div>
             </div>
 
@@ -184,10 +412,14 @@ export default function App() {
                   <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
                   <div className="row">
                     <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
-                    <button className="secondary" onClick={async () => {
-                      const r = await api(`/api/favorites/${l._id}`, { method: "POST" });
-                      alert(r.ok ? "Pridėta!" : r.error);
-                    }}>♥ Įsiminti</button>
+                    {currentUser ? (
+                      <button className="secondary" onClick={async () => {
+                        const r = await api(`/api/favorites/${l._id}`, { method: "POST" });
+                        alert(r.ok ? "Pridėta!" : r.error);
+                      }}>♥ Įsiminti</button>
+                    ) : (
+                      <button className="secondary" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>Prisijunkite norėdami įsiminti</button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -195,9 +427,24 @@ export default function App() {
           </>
         )}
 
-        {tab === "browse" && selected && (
+        {editingListingId && editCar && (
+          <form className="card" onSubmit={handleUpdateListing}>
+            <h2>Redaguoti skelbimą</h2>
+            {renderCarFields(editCar, setEditCar)}
+            <div className="row" style={{ marginTop: 10 }}>
+              <button type="submit">Išsaugoti pakeitimus</button>
+              <button type="button" className="secondary" onClick={() => {
+                setEditingListingId("");
+                setEditCar(null);
+                setActionError("");
+              }}>Atšaukti</button>
+            </div>
+          </form>
+        )}
+
+        {tab === "browse" && selected && !editingListingId && (
           <div className="card">
-            <button className="secondary" onClick={() => setSelected(null)}>← Grįžti į sąrašą</button>
+            <button className="secondary" onClick={() => { setSelected(null); setDetailError(""); setEditingListingId(""); }}>← Grįžti į sąrašą</button>
             <h2>{selected.listing.title} ({selected.listing.year} m.)</h2>
             <div className="price">{selected.listing.price} €</div>
             <p>{selected.listing.description}</p>
@@ -209,17 +456,20 @@ export default function App() {
             </p>
 
             <div className="row" style={{ margin: "12px 0" }}>
-              <button onClick={async () => {
-                const r = await api(`/api/listings/${selected.listing._id}/phone-click`, { method: "POST" });
-                setPhoneShown(r.phone);
-              }}>{phoneShown || "Rodyti telefono numerį (FR14)"}</button>
+              {currentUser?._id !== selected.listing.sellerId && (
+                <button onClick={async () => {
+                  const r = await api(`/api/listings/${selected.listing._id}/phone-click`, { method: "POST" });
+                  setPhoneShown(r.phone);
+                }}>{phoneShown || "Rodyti telefono numerį"}</button>
+              )}
 
               {currentUser?._id === selected.listing.sellerId && (
                 <>
-                  <button className="secondary" onClick={() => handleDropPrice(selected.listing)}>Sumažinti kainą 500 € (FR17)</button>
+                  <button className="secondary" onClick={() => startEditing(selected.listing)}>Redaguoti skelbimą</button>
+                  <button className="secondary" onClick={() => handleDropPrice(selected.listing)}>Sumažinti kainą 500 €</button>
                   <button className="secondary" onClick={async () => {
                     await api(`/api/listings/${selected.listing._id}/renew`, { method: "POST" });
-                    alert("Pratęsta 30 dienų (FR13)!");
+                    alert("Pratęsta 30 dienų!");
                     openListing(selected.listing._id);
                   }}>Pratęsti 30 d.</button>
                   <button className="danger" onClick={async () => {
@@ -230,25 +480,25 @@ export default function App() {
                 </>
               )}
 
-              {currentUser?._id !== selected.listing.sellerId && (
+              {currentUser && currentUser._id !== selected.listing.sellerId && (
                 <button className="danger" onClick={async () => {
                   const r = await api(`/api/listings/${selected.listing._id}/report`, {
                     method: "POST",
                     body: JSON.stringify({ reason: "wrong_info", description: "Įtartina rida" })
                   });
-                  alert(r.ok ? "Skundas užregistruotas (FR12)!" : r.error);
-                }}>Pranešti apie skelbimą (FR12)</button>
+                  alert(r.ok ? "Skundas užregistruotas!" : r.error);
+                }}>Pranešti apie skelbimą</button>
               )}
             </div>
 
-            <h4>Kainos pokyčių istorija (FR17)</h4>
+            <h4>Kainos pokyčių istorija</h4>
             <ul>
               {selected.listing.priceHistory?.map((h, idx) => (
                 <li key={idx}>{new Date(h.changedAt).toLocaleDateString()} — <strong>{h.price} €</strong></li>
               ))}
             </ul>
 
-            {currentUser?._id !== selected.listing.sellerId && (
+            {currentUser && currentUser._id !== selected.listing.sellerId ? (
               <div style={{ marginTop: 12 }}>
                 <h4>Parašyti pardavėjui ({selected.seller?.firstName})</h4>
                 <div className="row">
@@ -260,13 +510,18 @@ export default function App() {
                       body: JSON.stringify({ text: msgText })
                     });
                     setMsgText("");
-                    alert("Žinutė išsiųsta (FR6)!");
+                    alert("Žinutė išsiųsta!");
                   }}>Siųsti</button>
                 </div>
               </div>
-            )}
+            ) : !currentUser ? (
+            <p className="muted">
+              Norėdami parašyti pardavėjui,{" "}
+              <button className="inline-button" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>prisijunkite</button>.
+            </p>
+            ) : null}
 
-            <h4 style={{ marginTop: 20 }}>Panašūs skelbimai (FR16)</h4>
+            <h4 style={{ marginTop: 20 }}>Panašūs skelbimai</h4>
             <div className="grid">
               {similar.map((s) => (
                 <div key={s._id} className="card" style={{ background: "#f8fafc" }}>
@@ -281,37 +536,62 @@ export default function App() {
 
         {tab === "create" && (
           <form className="card" onSubmit={handleCreateListing}>
-            <h2>Naujas automobilio skelbimas (FR2)</h2>
-            <div className="filters">
-              <input placeholder="Markė" value={newCar.make} onChange={(e) => setNewCar({ ...newCar, make: e.target.value })} required />
-              <input placeholder="Modelis" value={newCar.model} onChange={(e) => setNewCar({ ...newCar, model: e.target.value })} required />
-              <input type="number" placeholder="Metai" value={newCar.year} onChange={(e) => setNewCar({ ...newCar, year: e.target.value })} required />
-              <input type="number" placeholder="Kaina €" value={newCar.price} onChange={(e) => setNewCar({ ...newCar, price: e.target.value })} required />
-              <input type="number" placeholder="Rida km" value={newCar.mileage} onChange={(e) => setNewCar({ ...newCar, mileage: e.target.value })} required />
-              <select value={newCar.fuel} onChange={(e) => setNewCar({ ...newCar, fuel: e.target.value })}>
-                <option value="diesel">Dyzelinas</option>
-                <option value="petrol">Benzinas</option>
-                <option value="hybrid">Hibridas</option>
-                <option value="electric">Elektra</option>
-              </select>
-              <input placeholder="Miestas" value={newCar.city} onChange={(e) => setNewCar({ ...newCar, city: e.target.value })} />
-            </div>
-            <textarea style={{ width: "100%", marginTop: 10 }} rows="3" value={newCar.description}
-              onChange={(e) => setNewCar({ ...newCar, description: e.target.value })} />
+            <h2>Naujas automobilio skelbimas</h2>
+            {renderCarFields(newCar, setNewCar)}
             <button style={{ marginTop: 10 }} type="submit">Publikuoti skelbimą</button>
           </form>
         )}
 
+        {tab === "myListings" && (
+          <div className="card">
+            <h2>Mano skelbimai</h2>
+            {myListings.length === 0 && <p className="muted">Jūs dar neturite skelbimų.</p>}
+            {myListings.map((listing) => (
+              <div key={listing._id} className="row listing-row">
+                <span><strong>{listing.title}</strong> — {listing.price} € · {listing.status}</span>
+                <div className="row">
+                  <button className="secondary" onClick={() => {
+                    setTab("browse");
+                    openListing(listing._id);
+                  }}>Peržiūrėti</button>
+                  {listing.status !== "sold" && (
+                    <button onClick={async () => {
+                      await openListing(listing._id);
+                      startEditing(listing);
+                    }}>Redaguoti</button>
+                  )}
+                  {listing.status === "active" && (
+                    <button className="danger" onClick={async () => {
+                      const result = await api(`/api/listings/${listing._id}/sold`, { method: "POST" });
+                      if (result.error) {
+                        setActionError(result.error);
+                        return;
+                      }
+                      api("/api/users/me/listings").then(setMyListings);
+                    }}>Pažymėti „Parduota“</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {tab === "favorites" && (
           <div className="card">
-            <h2>Mano mėgstamiausi skelbimai (FR5)</h2>
+            <h2>Mano mėgstamiausi skelbimai</h2>
             {favorites.map((f) => (
               <div key={f._id} className="row" style={{ justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid #eee" }}>
                 <span><strong>{f.listing.title}</strong> — {f.listing.price} €</span>
-                <button className="danger" onClick={async () => {
-                  await api(`/api/favorites/${f.listing._id}`, { method: "DELETE" });
-                  api("/api/favorites").then(setFavorites);
-                }}>Pašalinti</button>
+                <div className="row">
+                  <button onClick={() => {
+                    setTab("browse");
+                    openListing(f.listing._id);
+                  }}>Peržiūrėti</button>
+                  <button className="danger" onClick={async () => {
+                    await api(`/api/favorites/${f.listing._id}`, { method: "DELETE" });
+                    api("/api/favorites").then(setFavorites);
+                  }}>Pašalinti</button>
+                </div>
               </div>
             ))}
           </div>
@@ -319,7 +599,7 @@ export default function App() {
 
         {tab === "messages" && (
           <div className="card">
-            <h2>Mano pokalbiai (FR6)</h2>
+            <h2>Mano pokalbiai</h2>
             {conversations.map((c) => (
               <div key={c._id} style={{ padding: "10px 0", borderBottom: "1px solid #eee" }}>
                 <strong>{c.listing?.title}</strong>
@@ -331,7 +611,7 @@ export default function App() {
 
         {tab === "analytics" && analytics && (
           <div className="card">
-            <h2>Sistemos analitika (FR10) <span className="badge cache">Šaltinis: {analytics.cache}</span></h2>
+            <h2>Sistemos analitika <span className="badge cache">Šaltinis: {analytics.cache}</span></h2>
             <h3>Populiariausios markės (peržiūros / tel. paspaudimai)</h3>
             <table>
               <thead><tr><th>Markė</th><th>Peržiūros</th><th>Tel. paspaudimai</th></tr></thead>
@@ -356,7 +636,7 @@ export default function App() {
 
         {tab === "admin" && (
           <div className="card">
-            <h2>Skundų administravimas (FR12)</h2>
+            <h2>Skundų administravimas</h2>
             {reports.map((r) => (
               <div key={r._id} style={{ padding: "10px 0", borderBottom: "1px solid #eee" }}>
                 <div><strong>{r.listing?.title || "Skelbimas"}</strong> · Priežastis: {r.reason} · Statusas: {r.status}</div>
