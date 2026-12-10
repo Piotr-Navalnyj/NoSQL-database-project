@@ -97,6 +97,7 @@ const INITIAL_FILTERS = {
   mileageMax: "",
   fuel: "",
   bodyType: "",
+  status: "active",
   sort: "newest",
   page: 1
 };
@@ -183,6 +184,13 @@ function normalizeFavoritesList(raw) {
   return null;
 }
 
+function normalizeListingsPayload(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.items)) return raw.items;
+  if (Array.isArray(raw?.listings)) return raw.listings;
+  return [];
+}
+
 function getFavoriteListingId(fav) {
   const id = fav?.listing?._id || fav?.listing?.id || fav?.listingId;
   return id ? String(id) : "";
@@ -245,11 +253,12 @@ export default function App() {
   const isAdmin = Array.isArray(currentUser?.capabilities) && currentUser.capabilities.includes("admin");
 
   const api = async (url, options = {}) => {
+    const activeToken = options.token ?? token;
     const res = await fetch(url, {
       ...options,
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { "x-session-token": token } : {}),
+        ...(activeToken ? { "x-session-token": activeToken } : {}),
         ...(options.headers || {})
       }
     });
@@ -325,24 +334,43 @@ export default function App() {
     }
   }
 
-  async function loadMyListings() {
-    if (!token) {
+const [myListingsDebug, setMyListingsDebug] = useState("");
+
+  async function loadMyListings(activeToken = token) {
+    const resolvedToken = activeToken || localStorage.getItem("sessionToken") || "";
+    if (!resolvedToken) {
       setMyListings([]);
+      setMyListingsDebug("Nėra aktyvaus sesijos žetono (token).");
       return;
     }
     setMyListingsLoading(true);
+    setMyListingsDebug("");
     try {
-      const data = await api("/api/users/me/listings");
-      if (data.error) {
-        setActionError(data.error);
+      const res = await fetch("/api/users/me/listings", {
+        headers: {
+          "Content-Type": "application/json",
+          "x-session-token": resolvedToken
+        }
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = data?.error || `HTTP klaida (${res.status})`;
+        setActionError(msg);
         setMyListings([]);
+        setMyListingsDebug(`API statusas ${res.status}: ${msg}`);
         return;
       }
+      const list = normalizeListingsPayload(data);
       setActionError("");
-      setMyListings(Array.isArray(data) ? data : []);
+      setMyListings(list);
+      setMyListingsDebug(
+        `Naudotojas: ${currentUser?.email || "?"} (ID: ${currentUser?._id || "?"}) · Rasta įrašų: ${list.length}`
+      );
     } catch (err) {
-      setActionError(err.message || "Nepavyko įkelti jūsų skelbimų.");
+      const msg = err?.message || "Nepavyko įkelti jūsų skelbimų.";
+      setActionError(msg);
       setMyListings([]);
+      setMyListingsDebug(`Klaida: ${msg}`);
     } finally {
       setMyListingsLoading(false);
     }
@@ -583,9 +611,9 @@ export default function App() {
       });
     }
     if (tab === "myListings" && token) {
-      loadMyListings();
+      loadMyListings(token);
     }
-  }, [tab, token]);
+  }, [tab, token, currentUser?._id]);
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
@@ -791,7 +819,10 @@ export default function App() {
     setActionError("");
     setNewCar({ ...EMPTY_CAR_FORM });
     setNewImageUrl("");
-    setTab("browse");
+    if (data._id) {
+      setMyListings((prev) => [data, ...(Array.isArray(prev) ? prev : [])]);
+    }
+    setTab("myListings");
   }
 
   async function handleUpdateListing(e) {
@@ -860,6 +891,44 @@ export default function App() {
     }
     setActionError("");
     openListing(listing._id);
+  }
+
+  async function handleMarkSold(listingId) {
+    if (!listingId) return;
+    const result = await api(`/api/listings/${listingId}/sold`, { method: "POST" });
+    if (result.error) {
+      setActionError(result.error);
+      return;
+    }
+    setActionError("");
+    setMyListings((prev) => prev.map((item) => (String(item._id) === String(listingId) ? result : item)));
+    if (selected?.listing && String(selected.listing._id) === String(listingId)) {
+      setSelected((prev) => ({ ...prev, listing: result }));
+    }
+    await loadListings();
+  }
+
+  async function handleDeleteListing(listingId) {
+    if (!listingId) return;
+    const confirmed = window.confirm("Ar tikrai norite pašalinti šį skelbimą?");
+    if (!confirmed) return;
+
+    const result = await api(`/api/listings/${listingId}`, { method: "DELETE" });
+    if (result.error) {
+      setActionError(result.error);
+      return;
+    }
+    setActionError("");
+    if (String(editingListingId) === String(listingId)) {
+      setEditingListingId("");
+      setEditCar(null);
+      setEditImageUrl("");
+    }
+    if (selected?.listing && String(selected.listing._id) === String(listingId)) {
+      setSelected(null);
+    }
+    setMyListings((prev) => prev.filter((item) => String(item._id) !== String(listingId)));
+    await loadListings();
   }
 
   async function downloadArchive() {
@@ -1870,7 +1939,7 @@ export default function App() {
           {currentUser && (
             <>
               <button className={tab === "create" ? "" : "secondary"} onClick={() => setTab("create")}>+ Įdėti skelbimą</button>
-              <button className={tab === "myListings" ? "" : "secondary"} onClick={() => setTab("myListings")}>Mano skelbimai</button>
+              <button className={tab === "myListings" ? "" : "secondary"} onClick={() => { setTab("myListings"); loadMyListings(token); }}>Mano skelbimai</button>
               <button className={tab === "favorites" ? "" : "secondary"} onClick={() => setTab("favorites")}>Mėgstamiausi</button>
               <button className={tab === "messages" ? "" : "secondary"} onClick={() => setTab("messages")}>Žinutės</button>
             </>
@@ -2077,19 +2146,33 @@ export default function App() {
                 <span className="sort-bar__title">Rikiavimas:</span>
                 <div className="sort-pills">
                   {SORT_PRESETS.map((preset) => {
-                    const active = filters.sort === preset.id;
+                    const active = filters.status === "active" && filters.sort === preset.id;
                     return (
                       <button
                         key={preset.id}
                         type="button"
                         className={`sort-pill ${active ? "sort-pill--active" : "secondary"}`}
                         aria-pressed={active}
-                        onClick={() => setFilters({ ...filters, sort: preset.id, page: 1 })}
+                        onClick={() => setFilters({ ...filters, status: "active", sort: preset.id, page: 1 })}
                       >
                         {preset.label}
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    className={`sort-pill ${filters.status === "sold" ? "sort-pill--active" : "secondary"}`}
+                    aria-pressed={filters.status === "sold"}
+                    onClick={() =>
+                      setFilters((prev) =>
+                        prev.status === "sold"
+                          ? { ...prev, status: "active", sort: "newest", page: 1 }
+                          : { ...prev, status: "sold", sort: "sold_desc", page: 1 }
+                      )
+                    }
+                  >
+                    Parduoti automobiliai
+                  </button>
                 </div>
                 <button
                   type="button"
@@ -2128,7 +2211,14 @@ export default function App() {
                   <div key={l._id} className="card listing-item-row">
                     {renderListingThumbnails(l)}
                     <div className="listing-item-info">
-                      <h3>{l.title} ({l.year})</h3>
+                      <h3>
+                        {l.title} ({l.year})
+                        {l.status === "sold" && (
+                          <span className="badge sold" style={{ marginLeft: 8 }}>
+                            Parduota{l.soldAt ? ` · ${formatDate(l.soldAt)}` : ""}
+                          </span>
+                        )}
+                      </h3>
                       <div className="price">{l.price} €</div>
                       <p>{l.mileage} km · {FUEL_LABELS[l.fuel] || l.fuel} · {GEARBOX_LABELS[l.gearbox] || l.gearbox} · {BODY_LABELS[l.bodyType] || l.bodyType} · {l.location?.city}</p>
                       <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
@@ -2294,7 +2384,7 @@ export default function App() {
             )}
 
             <div className="row" style={{ margin: "12px 0" }}>
-              {currentUser?._id !== selectedListing.sellerId && (
+              {String(currentUser?._id) !== String(selectedListing.sellerId) && (
                 <button onClick={async () => {
                   const r = await api(`/api/listings/${selectedListing._id}/phone-click`, { method: "POST" });
                   if (r.error) setActionError(r.error);
@@ -2302,28 +2392,33 @@ export default function App() {
                 }}>{phoneShown || "Rodyti telefono numerį"}</button>
               )}
 
-              {currentUser?._id === selectedListing.sellerId && (
+              {String(currentUser?._id) === String(selectedListing.sellerId) && (
                 <>
-                  <button className="secondary" onClick={() => startEditing(selectedListing)}>Redaguoti skelbimą</button>
-                  <button className="secondary" onClick={() => handleDropPrice(selectedListing)}>Sumažinti kainą 500 €</button>
-                  <button className="secondary" onClick={async () => {
-                    const r = await api(`/api/listings/${selectedListing._id}/renew`, { method: "POST" });
-                    if (r.error) { setActionError(r.error); return; }
-                    setActionError("");
-                    alert("Pratęsta 30 dienų!");
-                    openListing(selectedListing._id);
-                  }}>Pratęsti 30 d.</button>
-                  <button className="danger" onClick={async () => {
-                    const r = await api(`/api/listings/${selectedListing._id}/sold`, { method: "POST" });
-                    if (r.error) { setActionError(r.error); return; }
-                    setActionError("");
-                    setSelected(null);
-                    loadListings();
-                  }}>Pažymėti „Parduota“</button>
+                  {selectedListing.status !== "sold" && selectedListing.status !== "removed" && (
+                    <>
+                      <button className="secondary" onClick={() => startEditing(selectedListing)}>Redaguoti skelbimą</button>
+                      <button className="secondary" onClick={() => handleDropPrice(selectedListing)}>Sumažinti kainą 500 €</button>
+                      <button className="secondary" onClick={async () => {
+                        const r = await api(`/api/listings/${selectedListing._id}/renew`, { method: "POST" });
+                        if (r.error) { setActionError(r.error); return; }
+                        setActionError("");
+                        alert("Pratęsta 30 dienų!");
+                        openListing(selectedListing._id);
+                      }}>Pratęsti 30 d.</button>
+                      <button className="danger" onClick={() => handleMarkSold(selectedListing._id)}>
+                        Pažymėti „Parduota“
+                      </button>
+                    </>
+                  )}
+                  {selectedListing.status !== "removed" && (
+                    <button className="danger" onClick={() => handleDeleteListing(selectedListing._id)}>
+                      Pašalinti skelbimą
+                    </button>
+                  )}
                 </>
               )}
 
-              {currentUser && currentUser._id !== selectedListing.sellerId && (
+              {currentUser && String(currentUser._id) !== String(selectedListing.sellerId) && (
                 <button className="danger" onClick={async () => {
                   const r = await api(`/api/listings/${selectedListing._id}/report`, {
                     method: "POST",
@@ -2349,7 +2444,7 @@ export default function App() {
               })}
             </ul>
 
-            {currentUser && currentUser._id !== selectedListing.sellerId ? (
+            {currentUser && String(currentUser._id) !== String(selectedListing.sellerId) ? (
               <div style={{ marginTop: 12 }}>
                 <h4>Parašyti pardavėjui ({selectedSeller?.firstName})</h4>
                 <div className="row">
@@ -2400,7 +2495,17 @@ export default function App() {
 
         {tab === "myListings" && (
           <div className="card">
-            <h2>Mano skelbimai</h2>
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <h2 style={{ margin: 0 }}>Mano skelbimai</h2>
+              <button type="button" className="secondary" onClick={() => loadMyListings(token)}>
+                Atnaujinti
+              </button>
+            </div>
+            {myListingsDebug && (
+              <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+                {myListingsDebug}
+              </p>
+            )}
             {myListingsLoading && <p className="muted">Kraunami skelbimai…</p>}
             {!myListingsLoading && safeMyListings.length === 0 && <p className="muted">Jūs dar neturite skelbimų.</p>}
             {safeMyListings.map((listing) => (
@@ -2413,21 +2518,19 @@ export default function App() {
                   }}>Peržiūrėti</button>
                   {listing.status !== "sold" && (
                     <button onClick={async () => {
+                      setTab("browse");
                       await openListing(listing._id);
                       startEditing(listing);
                     }}>Redaguoti</button>
                   )}
                   {listing.status === "active" && (
-                    <button className="danger" onClick={async () => {
-                      const result = await api(`/api/listings/${listing._id}/sold`, { method: "POST" });
-                      if (result.error) {
-                        setActionError(result.error);
-                        return;
-                      }
-                      setActionError("");
-                      loadMyListings();
-                    }}>Pažymėti „Parduota“</button>
+                    <button className="danger" onClick={() => handleMarkSold(listing._id)}>
+                      Pažymėti „Parduota“
+                    </button>
                   )}
+                  <button className="danger" onClick={() => handleDeleteListing(listing._id)}>
+                    Pašalinti
+                  </button>
                 </div>
               </div>
             ))}

@@ -145,3 +145,9 @@ button.favorite-btn--active,
   color: #111827;
   font-weight: 600;
 }
+
+.badge.sold {
+  background: #fed7d7;
+  color: #822727;
+  font-weight: 600;
+}

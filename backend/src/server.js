@@ -351,6 +351,7 @@ app.get("/api/listings", async (req, res) => {
     const {
       q, make, model, fuel, gearbox, bodyType, city,
       priceMin, priceMax, yearMin, yearMax, mileageMax,
+      status = "active",
       sort = "newest", page = "1", pageSize = "9"
     } = req.query;
 
@@ -360,7 +361,15 @@ app.get("/api/listings", async (req, res) => {
 
     const result = await cached(cacheKey, 20, async () => {
       const must = [];
-      const filter = [{ term: { status: "active" } }];
+      const filter = [];
+
+      if (status === "all") {
+        filter.push({ terms: { status: ["active", "sold"] } });
+      } else if (status === "sold") {
+        filter.push({ term: { status: "sold" } });
+      } else {
+        filter.push({ term: { status: "active" } });
+      }
 
       if (q) {
         must.push({
@@ -402,6 +411,8 @@ app.get("/api/listings", async (req, res) => {
         year_desc: [{ year: "desc" }],
         year_asc: [{ year: "asc" }],
         mileage_asc: [{ mileage: "asc" }],
+        sold_desc: [{ soldAt: { order: "desc", missing: "_last" } }, { updatedAt: "desc" }],
+        sold_asc: [{ soldAt: { order: "asc", missing: "_last" } }, { updatedAt: "asc" }],
         relevance: ["_score", { createdAt: "desc" }]
       };
 
@@ -440,8 +451,17 @@ app.get("/api/listings", async (req, res) => {
 });
 
 app.get("/api/users/me/listings", requireAuth, async (req, res) => {
+  const uid = req.currentUser._id;
+  const uidStr = String(uid);
+  const sellerFilter = ObjectId.isValid(uidStr)
+    ? { $in: [uid, uidStr] }
+    : uidStr;
+
   const items = await db.collection("listings")
-    .find({ sellerId: req.currentUser._id, status: { $ne: "removed" } })
+    .find({
+      sellerId: sellerFilter,
+      status: { $ne: "removed" }
+    })
     .sort({ createdAt: -1 })
     .toArray();
   res.json(items);
@@ -586,38 +606,103 @@ app.patch("/api/listings/:id", requireAuth, async (req, res) => {
         err.statusCode = 403;
         throw err;
       }
+      if (existing.status === "removed") {
+        const err = new Error("Pašalinto skelbimo redaguoti negalima");
+        err.statusCode = 400;
+        throw err;
+      }
 
       const now = new Date();
       const updates = { updatedAt: now };
       for (const k of ["title", "make", "model", "fuel", "gearbox", "bodyType", "drivetrain", "condition", "description", "color"]) {
-        if (req.body[k] !== undefined) updates[k] = req.body[k];
+        if (req.body[k] !== undefined) updates[k] = typeof req.body[k] === "string" ? req.body[k].trim() : req.body[k];
       }
-      if (req.body.year !== undefined && req.body.year !== "") updates.year = Number(req.body.year);
-      if (req.body.mileage !== undefined && req.body.mileage !== "") updates.mileage = Number(req.body.mileage);
+
+      if (req.body.year !== undefined && req.body.year !== "") {
+        const y = Number(req.body.year);
+        if (!Number.isFinite(y)) {
+          const err = new Error("Neteisingi metai");
+          err.statusCode = 400;
+          throw err;
+        }
+        updates.year = y;
+      }
+
+      if (req.body.mileage !== undefined && req.body.mileage !== "") {
+        const m = Number(req.body.mileage);
+        if (!Number.isFinite(m) || m < 0) {
+          const err = new Error("Neteisinga rida");
+          err.statusCode = 400;
+          throw err;
+        }
+        updates.mileage = m;
+      }
+
       if (req.body.powerKw !== undefined) {
-        updates.powerKw = req.body.powerKw === "" ? null : Number(req.body.powerKw);
+        if (req.body.powerKw === "" || req.body.powerKw === null) {
+          updates.powerKw = null;
+        } else {
+          const kw = Number(req.body.powerKw);
+          if (!Number.isFinite(kw) || kw < 0) {
+            const err = new Error("Neteisinga galia (kW)");
+            err.statusCode = 400;
+            throw err;
+          }
+          updates.powerKw = kw;
+        }
       }
+
       if (req.body.engineVolumeL !== undefined) {
-        updates.engineVolumeL = req.body.engineVolumeL === "" ? null : Number(req.body.engineVolumeL);
+        if (req.body.engineVolumeL === "" || req.body.engineVolumeL === null) {
+          updates.engineVolumeL = null;
+        } else {
+          const vol = Number(req.body.engineVolumeL);
+          if (!Number.isFinite(vol) || vol < 0) {
+            const err = new Error("Neteisingas variklio tūris");
+            err.statusCode = 400;
+            throw err;
+          }
+          updates.engineVolumeL = vol;
+        }
       }
+
       if (req.body.vin !== undefined) updates.vin = String(req.body.vin).trim();
       if (req.body.firstRegCountry !== undefined) updates.firstRegCountry = String(req.body.firstRegCountry).trim();
       if (req.body.motUntil !== undefined) {
-        updates.motUntil = req.body.motUntil ? new Date(req.body.motUntil) : null;
+        if (!req.body.motUntil) {
+          updates.motUntil = null;
+        } else {
+          const d = new Date(req.body.motUntil);
+          if (Number.isNaN(d.getTime())) {
+            const err = new Error("Neteisinga techninės apžiūros data");
+            err.statusCode = 400;
+            throw err;
+          }
+          updates.motUntil = d;
+        }
       }
+
       if (req.body.city !== undefined) {
-        updates.location = { ...(existing.location || {}), city: req.body.city };
+        updates.location = { ...(existing.location || {}), city: String(req.body.city).trim() };
       }
+
       if (req.body.images !== undefined) {
         const effectiveTitle = updates.title || existing.title || `${updates.make || existing.make} ${updates.model || existing.model}`;
         updates.images = normalizeImagesInput(req.body.images, effectiveTitle);
       }
 
       const pushOps = {};
-      if (req.body.price !== undefined && Number(req.body.price) !== existing.price) {
+      if (req.body.price !== undefined && req.body.price !== "") {
         const newPrice = Number(req.body.price);
-        updates.price = newPrice;
-        pushOps.priceHistory = { price: newPrice, changedAt: now };
+        if (!Number.isFinite(newPrice) || newPrice <= 0) {
+          const err = new Error("Kaina turi būti teigiamas skaičius");
+          err.statusCode = 400;
+          throw err;
+        }
+        if (newPrice !== existing.price) {
+          updates.price = newPrice;
+          pushOps.priceHistory = { price: newPrice, changedAt: now };
+        }
       }
 
       const updateDoc = { $set: updates };
@@ -645,16 +730,27 @@ app.post("/api/listings/:id/sold", requireAuth, async (req, res) => {
   try {
     const id = oid(req.params.id);
     const updated = await withLock(`listing:${id}`, 5000, async () => {
-      const existing = await db.collection("listings").findOne({ _id: id, sellerId: req.currentUser._id });
+      const existing = await db.collection("listings").findOne({ _id: id });
       if (!existing) {
         const err = new Error("Skelbimas nerastas");
         err.statusCode = 404;
         throw err;
       }
+      if (!existing.sellerId.equals(req.currentUser._id) && !hasCapability(req.currentUser, "admin")) {
+        const err = new Error("Neturite teisių pakeisti skelbimo būsenos");
+        err.statusCode = 403;
+        throw err;
+      }
+      if (existing.status === "removed") {
+        const err = new Error("Pašalinto skelbimo negalima pažymėti kaip parduoto");
+        err.statusCode = 400;
+        throw err;
+      }
+
       const now = new Date();
       await db.collection("listings").updateOne(
         { _id: id },
-        { $set: { status: "sold", soldAt: now, updatedAt: now } }
+        { $set: { status: "sold", soldAt: existing.soldAt || now, updatedAt: now } }
       );
       const fresh = await db.collection("listings").findOne({ _id: id });
       await syncListingToElastic(fresh);
