@@ -12,8 +12,6 @@
 //   1. Kolekcijos su schemos validacija ($jsonSchema)
 //   2. Indeksai
 //   3. Pagalbinės funkcijos (kiekvienas FR = funkcija / užklausa)
-//   4. Testiniai duomenys (sukuriami tomis pačiomis funkcijomis)
-//   5. Demo užklausos kiekvienam FR
 //
 // FR -> KOLEKCIJOS
 //   FR1  users
@@ -24,8 +22,8 @@
 //   FR6  conversations + messages
 //   FR7  reviews (unikalus indeksas {sellerId, authorId}) + users.ratingAvg
 //   FR8  savedSearches + notifications
-//   FR9  users.role / sellerType / status
-//   FR10 events (view, phone_click, favorite_add, message_sent) + agregacijos
+//   FR9  users.capabilities / sellerType / status
+//   FR10 events (view, phone_click, favorite_add, message_sent, search_filter) + agregacijos
 //   FR11 funkcija exportUserArchive
 //   FR12 reports
 //   FR13 listings.expiresAt, renewedCount
@@ -61,6 +59,8 @@ const money = (n) => Math.round(n * 100) / 100;
 const FUELS = ["petrol", "diesel", "hybrid", "electric", "lpg"];
 const GEARBOXES = ["manual", "automatic"];
 const BODY_TYPES = ["sedan", "hatchback", "wagon", "suv", "coupe", "convertible", "minivan", "pickup"];
+const DRIVETRAINS = ["fwd", "rwd", "awd", "4x4"]; // varantieji ratai
+const CONDITIONS = ["new", "used", "damaged", "for_parts"]; // automobilio būklė
 const LISTING_STATUSES = ["active", "sold", "hidden", "expired", "removed"];
 const REPORT_REASONS = ["scam", "fake_photos", "wrong_info", "duplicate", "prohibited", "other"];
 
@@ -72,25 +72,31 @@ const REPORT_REASONS = ["scam", "fake_photos", "wrong_info", "duplicate", "prohi
 db.createCollection("users", {
   validator: { $jsonSchema: {
     bsonType: "object",
-    required: ["firstName", "lastName", "email", "passwordHash", "role", "status", "createdAt"],
+    required: ["firstName", "lastName", "email", "passwordHash", "capabilities", "status", "createdAt"],
     properties: {
-      firstName: { bsonType: "string", minLength: 1, maxLength: 60 },
-      lastName: { bsonType: "string", minLength: 1, maxLength: 60 },
-      email: { bsonType: "string", pattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" },
-      passwordHash: { bsonType: "string", description: "bcrypt hešas, niekada ne slaptažodis" },
-      phone: { bsonType: "string", pattern: "^\\+?[0-9 ]{8,16}$" },
-      city: { bsonType: "string" },
-      role: { enum: ["user", "seller", "admin"] },
-      sellerType: { enum: ["private", "company"], description: "tik role=seller" },
-      companyName: { bsonType: "string", description: "tik sellerType=company" },
-      status: { enum: ["active", "blocked"] },
-      blockedAt: { bsonType: "date" },
-      blockedBy: { bsonType: "objectId" },
-      blockReason: { bsonType: "string" },
-      ratingAvg: { bsonType: "number", minimum: 0, maximum: 5 },
-      ratingCount: { bsonType: "number", minimum: 0 },
-      createdAt: { bsonType: "date" },
-      lastLoginAt: { bsonType: "date" }
+      firstName: { bsonType: "string", minLength: 1, maxLength: 60 }, // vardas
+      lastName: { bsonType: "string", minLength: 1, maxLength: 60 }, // pavardė
+      email: { bsonType: "string", pattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" }, // el. paštas
+      passwordHash: { bsonType: "string", description: "bcrypt hešas, niekada ne slaptažodis" }, // slaptažodžio hešas
+      phone: { bsonType: "string", pattern: "^\\+?[0-9 ]{8,16}$" }, // telefono numeris
+      city: { bsonType: "string" }, // miestas
+      capabilities: {
+        bsonType: "array",
+        minItems: 1,
+        uniqueItems: true,
+        items: { enum: ["buyer", "seller", "admin"] },
+        description: "viena ar kelios pasirinktos funkcijos: buyer, seller, admin"
+      }, // vartotojo funkcijos / rolės
+      sellerType: { enum: ["private", "company"], description: "kai įjungta seller" }, // pardavėjo tipas
+      companyName: { bsonType: "string", description: "tik sellerType=company" }, // įmonės pavadinimas
+      status: { enum: ["active", "blocked"] }, // paskyros būsena
+      blockedAt: { bsonType: "date" }, // blokavimo data
+      blockedBy: { bsonType: "objectId" }, // užblokavusio admin ID
+      blockReason: { bsonType: "string" }, // blokavimo priežastis
+      ratingAvg: { bsonType: "number", minimum: 0, maximum: 5 }, // įvertinimų vidurkis
+      ratingCount: { bsonType: "number", minimum: 0 }, // įvertinimų skaičius
+      createdAt: { bsonType: "date" }, // registracijos data
+      lastLoginAt: { bsonType: "date" } // paskutinio prisijungimo data
     }
   } }
 });
@@ -103,43 +109,55 @@ db.createCollection("listings", {
                "bodyType", "description", "images", "location", "status", "createdAt", "expiresAt",
                "priceHistory"],
     properties: {
-      sellerId: { bsonType: "objectId" },
-      title: { bsonType: "string", minLength: 3, maxLength: 150 },
-      make: { bsonType: "string" },
-      model: { bsonType: "string" },
-      year: { bsonType: "number", minimum: 1950, maximum: 2100 },
-      price: { bsonType: "number", minimum: 0 },
-      currency: { enum: ["EUR"] },
-      mileage: { bsonType: "number", minimum: 0 },
-      fuel: { enum: FUELS },
-      gearbox: { enum: GEARBOXES },
-      bodyType: { enum: BODY_TYPES },
-      color: { bsonType: "string" },
-      powerKw: { bsonType: "number", minimum: 0 },
-      engineVolumeL: { bsonType: "number", minimum: 0 },
-      description: { bsonType: "string", maxLength: 5000 },
+      sellerId: { bsonType: "objectId" }, // pardavėjo ID
+      title: { bsonType: "string", minLength: 3, maxLength: 150 }, // skelbimo antraštė
+      make: { bsonType: "string" }, // automobilio markė
+      model: { bsonType: "string" }, // automobilio modelis
+      year: { bsonType: "number", minimum: 1950, maximum: 2100 }, // pagaminimo metai
+      price: { bsonType: "number", minimum: 0 }, // kaina
+      currency: { enum: ["EUR"] }, // valiuta
+      mileage: { bsonType: "number", minimum: 0 }, // rida (km)
+      fuel: { bsonType: FUELS }, // kuro tipas
+      gearbox: { bsonType: GEARBOXES }, // pavarų dėžė
+      bodyType: { bsonType: BODY_TYPES }, // kėbulo tipas
+      drivetrain: { bsonType: DRIVETRAINS }, // varantieji ratai
+      vin: { bsonType: "string", minLength: 5, maxLength: 30 }, // kėbulo (VIN) numeris
+      motUntil: { bsonType: ["date", "null"] }, // techninės apžiūros galiojimo data
+      firstRegCountry: { bsonType: "string" }, // pirmosios registracijos šalis
+      condition: { enum: CONDITIONS }, // automobilio būklė
+      color: { bsonType: "string" }, // spalva
+      powerKw: { bsonType: "number", minimum: 0 }, // galia (kW)
+      engineVolumeL: { bsonType: "number", minimum: 0 }, // variklio tūris (l)
+      description: { bsonType: "string", maxLength: 5000 }, // skelbimo aprašymas
       images: {                                   // FR2: nuotraukos (įterpta)
         bsonType: "array", minItems: 1, maxItems: 20,
         items: { bsonType: "object", required: ["url"],
-          properties: { url: { bsonType: "string" }, isMain: { bsonType: "bool" }, order: { bsonType: "number" } } }
+          properties: {
+            url: { bsonType: "string" }, // nuotraukos kelias / URL
+            isMain: { bsonType: "bool" }, // ar pagrindinė nuotrauka
+            order: { bsonType: "number" } // nuotraukos eilės numeris
+          } }
       },
-      location: { bsonType: "object", required: ["city"], properties: { city: { bsonType: "string" } } },
-      status: { enum: LISTING_STATUSES },
-      createdAt: { bsonType: "date" },
-      updatedAt: { bsonType: "date" },
-      expiresAt: { bsonType: "date" },            // FR13
-      renewedCount: { bsonType: "number", minimum: 0 },
-      soldAt: { bsonType: "date" },
-      removedAt: { bsonType: "date" },
-      hiddenAt: { bsonType: "date" },
-      hiddenBy: { bsonType: "objectId" },
-      hiddenReason: { bsonType: "string" },
-      viewsCount: { bsonType: "number", minimum: 0 },       // FR14 (denormalizuota)
-      favoritesCount: { bsonType: "number", minimum: 0 },
-      priceHistory: {                              // FR17 (įterpta)
+      location: { bsonType: "object", required: ["city"], properties: { city: { bsonType: "string" } } }, // vietovė (miestas)
+      status: { enum: LISTING_STATUSES }, // skelbimo būsena
+      createdAt: { bsonType: "date" }, // sukūrimo data
+      updatedAt: { bsonType: "date" }, // atnaujinimo data
+      expiresAt: { bsonType: "date" },            // FR13: galiojimo pabaigos data
+      renewedCount: { bsonType: "number", minimum: 0 }, // pratęsimų skaičius
+      soldAt: { bsonType: "date" }, // pardavimo data
+      removedAt: { bsonType: "date" }, // pašalinimo data
+      hiddenAt: { bsonType: "date" }, // paslėpimo data
+      hiddenBy: { bsonType: "objectId" }, // paslėpusio admin ID
+      hiddenReason: { bsonType: "string" }, // paslėpimo priežastis
+      viewsCount: { bsonType: "number", minimum: 0 },       // FR14: peržiūrų skaičius (denormalizuota)
+      favoritesCount: { bsonType: "number", minimum: 0 }, // įsiminimų skaičius
+      priceHistory: {                              // FR17: kainos istorija (įterpta)
         bsonType: "array", minItems: 1,
         items: { bsonType: "object", required: ["price", "changedAt"],
-          properties: { price: { bsonType: "number", minimum: 0 }, changedAt: { bsonType: "date" } } }
+          properties: {
+            price: { bsonType: "number", minimum: 0 }, // užfiksuota kaina
+            changedAt: { bsonType: "date" } // kainos pakeitimo data
+          } }
       }
     }
   } }
@@ -149,7 +167,11 @@ db.createCollection("listings", {
 db.createCollection("favorites", {
   validator: { $jsonSchema: {
     bsonType: "object", required: ["userId", "listingId", "createdAt"],
-    properties: { userId: { bsonType: "objectId" }, listingId: { bsonType: "objectId" }, createdAt: { bsonType: "date" } }
+    properties: {
+      userId: { bsonType: "objectId" }, // įsiminusio naudotojo ID
+      listingId: { bsonType: "objectId" }, // įsiminto skelbimo ID
+      createdAt: { bsonType: "date" } // įsiminimo data
+    }
   } }
 });
 
@@ -158,9 +180,13 @@ db.createCollection("conversations", {
   validator: { $jsonSchema: {
     bsonType: "object", required: ["listingId", "buyerId", "sellerId", "createdAt", "lastMessageAt"],
     properties: {
-      listingId: { bsonType: "objectId" }, buyerId: { bsonType: "objectId" }, sellerId: { bsonType: "objectId" },
-      createdAt: { bsonType: "date" }, lastMessageAt: { bsonType: "date" },
-      lastMessageText: { bsonType: "string", maxLength: 100 }, lastSenderId: { bsonType: "objectId" }
+      listingId: { bsonType: "objectId" }, // skelbimo ID
+      buyerId: { bsonType: "objectId" }, // pirkėjo ID
+      sellerId: { bsonType: "objectId" }, // pardavėjo ID
+      createdAt: { bsonType: "date" }, // pokalbio pradžios data
+      lastMessageAt: { bsonType: "date" }, // paskutinės žinutės data
+      lastMessageText: { bsonType: "string", maxLength: 100 }, // paskutinės žinutės ištrauka
+      lastSenderId: { bsonType: "objectId" } // paskutinio siuntėjo ID
     }
   } }
 });
@@ -168,9 +194,11 @@ db.createCollection("messages", {
   validator: { $jsonSchema: {
     bsonType: "object", required: ["conversationId", "senderId", "text", "createdAt"],
     properties: {
-      conversationId: { bsonType: "objectId" }, senderId: { bsonType: "objectId" },
-      text: { bsonType: "string", minLength: 1, maxLength: 4000 },
-      createdAt: { bsonType: "date" }, readAt: { bsonType: "date" }
+      conversationId: { bsonType: "objectId" }, // pokalbio ID
+      senderId: { bsonType: "objectId" }, // siuntėjo ID
+      text: { bsonType: "string", minLength: 1, maxLength: 4000 }, // žinutės tekstas
+      createdAt: { bsonType: "date" }, // išsiuntimo data
+      readAt: { bsonType: "date" } // perskaitymo data
     }
   } }
 });
@@ -180,11 +208,12 @@ db.createCollection("reviews", {
   validator: { $jsonSchema: {
     bsonType: "object", required: ["sellerId", "authorId", "conversationId", "rating", "createdAt"],
     properties: {
-      sellerId: { bsonType: "objectId" }, authorId: { bsonType: "objectId" },
-      conversationId: { bsonType: "objectId", description: "įrodymas, kad autorius kalbėjosi su pardavėju" },
-      rating: { enum: [1, 2, 3, 4, 5] },
-      text: { bsonType: "string", maxLength: 2000 },
-      createdAt: { bsonType: "date" }
+      sellerId: { bsonType: "objectId" }, // vertinamo pardavėjo ID
+      authorId: { bsonType: "objectId" }, // atsiliepimo autoriaus ID
+      conversationId: { bsonType: "objectId", description: "įrodymas, kad autorius kalbėjosi su pardavėju" }, // susijusio pokalbio ID
+      rating: { enum: [1, 2, 3, 4, 5] }, // įvertinimas balais (1–5)
+      text: { bsonType: "string", maxLength: 2000 }, // atsiliepimo tekstas
+      createdAt: { bsonType: "date" } // sukūrimo data
     }
   } }
 });
@@ -194,16 +223,28 @@ db.createCollection("savedSearches", {
   validator: { $jsonSchema: {
     bsonType: "object", required: ["userId", "name", "filters", "notify", "createdAt", "lastCheckedAt"],
     properties: {
-      userId: { bsonType: "objectId" }, name: { bsonType: "string", minLength: 1, maxLength: 100 },
-      filters: { bsonType: "object", properties: {
-        q: { bsonType: "string" }, make: { bsonType: "string" }, model: { bsonType: "string" },
-        priceMin: { bsonType: "number" }, priceMax: { bsonType: "number" },
-        yearMin: { bsonType: "number" }, yearMax: { bsonType: "number" },
-        mileageMax: { bsonType: "number" },
-        fuel: { bsonType: ["string", "array"] }, gearbox: { bsonType: ["string", "array"] },
-        bodyType: { bsonType: ["string", "array"] }, city: { bsonType: "string" }
+      userId: { bsonType: "objectId" }, // naudotojo ID
+      name: { bsonType: "string", minLength: 1, maxLength: 100 }, // paieškos pavadinimas
+      filters: { bsonType: "object", properties: { // išsaugoti filtrai
+        q: { bsonType: "string" }, // paieškos raktažodis
+        make: { bsonType: "string" }, // markė
+        model: { bsonType: "string" }, // modelis
+        priceMin: { bsonType: "number" }, // minimali kaina
+        priceMax: { bsonType: "number" }, // maksimali kaina
+        yearMin: { bsonType: "number" }, // metai nuo
+        yearMax: { bsonType: "number" }, // metai iki
+        mileageMax: { bsonType: "number" }, // maksimali rida
+        fuel: { bsonType: ["string", "array"] }, // kuro tipas (-ai)
+        gearbox: { bsonType: ["string", "array"] }, // pavarų dėžė (-s)
+        bodyType: { bsonType: ["string", "array"] }, // kėbulo tipas (-ai)
+        drivetrain: { bsonType: ["string", "array"] }, // varantieji ratai
+        condition: { bsonType: ["string", "array"] }, // būklė
+        firstRegCountry: { bsonType: "string" }, // pirmosios registracijos šalis
+        city: { bsonType: "string" } // miestas
       } },
-      notify: { bsonType: "bool" }, createdAt: { bsonType: "date" }, lastCheckedAt: { bsonType: "date" }
+      notify: { bsonType: "bool" }, // ar siųsti pranešimus
+      createdAt: { bsonType: "date" }, // sukūrimo data
+      lastCheckedAt: { bsonType: "date" } // paskutinio tikrinimo data
     }
   } }
 });
@@ -211,11 +252,12 @@ db.createCollection("notifications", {
   validator: { $jsonSchema: {
     bsonType: "object", required: ["userId", "type", "isRead", "createdAt"],
     properties: {
-      userId: { bsonType: "objectId" },
-      type: { enum: ["new_message", "saved_search_match", "listing_expiring", "report_resolved"] },
-      data: { bsonType: "object" },
-      dedupeKey: { bsonType: "string", description: "apsaugo nuo pasikartojančių pranešimų" },
-      isRead: { bsonType: "bool" }, createdAt: { bsonType: "date" }
+      userId: { bsonType: "objectId" }, // gavėjo ID
+      type: { enum: ["new_message", "saved_search_match", "listing_expiring", "report_resolved"] }, // pranešimo tipas
+      data: { bsonType: "object" }, // papildomi pranešimo duomenys
+      dedupeKey: { bsonType: "string", description: "apsaugo nuo pasikartojančių pranešimų" }, // unikalus dublikatų raktas
+      isRead: { bsonType: "bool" }, // ar perskaitytas
+      createdAt: { bsonType: "date" } // sukūrimo data
     }
   } }
 });
@@ -225,12 +267,16 @@ db.createCollection("reports", {
   validator: { $jsonSchema: {
     bsonType: "object", required: ["listingId", "reporterId", "reason", "status", "createdAt"],
     properties: {
-      listingId: { bsonType: "objectId" }, reporterId: { bsonType: "objectId" },
-      reason: { enum: REPORT_REASONS }, description: { bsonType: "string", maxLength: 2000 },
-      status: { enum: ["open", "in_review", "resolved", "rejected"] },
-      decision: { enum: ["listing_hidden", "user_blocked", "no_action"] },
-      adminNote: { bsonType: "string" }, handledBy: { bsonType: "objectId" },
-      createdAt: { bsonType: "date" }, resolvedAt: { bsonType: "date" }
+      listingId: { bsonType: "objectId" }, // skundžiamo skelbimo ID
+      reporterId: { bsonType: "objectId" }, // skundėjo ID
+      reason: { enum: REPORT_REASONS }, // skundo priežastis
+      description: { bsonType: "string", maxLength: 2000 }, // skundo aprašymas
+      status: { enum: ["open", "in_review", "resolved", "rejected"] }, // skundo būsena
+      decision: { enum: ["listing_hidden", "user_blocked", "no_action"] }, // moderatoriaus sprendimas
+      adminNote: { bsonType: "string" }, // administratoriaus pastaba
+      handledBy: { bsonType: "objectId" }, // išnagrinėjusio admin ID
+      createdAt: { bsonType: "date" }, // pateikimo data
+      resolvedAt: { bsonType: "date" } // išnagrinėjimo data
     }
   } }
 });
@@ -238,14 +284,18 @@ db.createCollection("reports", {
 // ---- events (FR10, FR14) ----------------------------------------------
 db.createCollection("events", {
   validator: { $jsonSchema: {
-    bsonType: "object", required: ["eventType", "listingId", "sellerId", "make", "createdAt"],
+    bsonType: "object", required: ["eventType", "createdAt"],
     properties: {
-      eventType: { enum: ["view", "phone_click", "favorite_add", "message_sent"] },
-      listingId: { bsonType: "objectId" }, sellerId: { bsonType: "objectId" },
-      userId: { bsonType: "objectId", description: "nėra, jei lankytojas neprisijungęs" },
-      sessionId: { bsonType: "string" },
-      make: { bsonType: "string" }, model: { bsonType: "string" },
-      createdAt: { bsonType: "date" }
+      eventType: { enum: ["view", "phone_click", "favorite_add", "message_sent", "search_filter"] }, // įvykio tipas
+      listingId: { bsonType: "objectId" }, // skelbimo ID (neprivalomas search_filter įvykiui)
+      sellerId: { bsonType: "objectId" }, // pardavėjo ID (neprivalomas search_filter įvykiui)
+      userId: { bsonType: "objectId", description: "nėra, jei lankytojas neprisijungęs" }, // naudotojo ID
+      sessionId: { bsonType: "string" }, // neprisijungusio lankytojo sesijos ID
+      make: { bsonType: "string" }, // automobilio markė
+      model: { bsonType: "string" }, // automobilio modelis
+      filters: { bsonType: "object" }, // naudoti paieškos filtrai (search_filter)
+      resultsCount: { bsonType: "number", minimum: 0 }, // rastų skelbimų kiekis (search_filter)
+      createdAt: { bsonType: "date" } // įvykio data
     }
   } }
 });
@@ -255,7 +305,8 @@ db.createCollection("events", {
 // =====================================================================
 // users
 db.users.createIndex({ email: 1 }, { unique: true, name: "users_email_unique" });       // FR1
-db.users.createIndex({ role: 1, status: 1 }, { name: "users_role_status" });            // FR9
+db.users.createIndex({ capabilities: 1, status: 1 }, { name: "users_capabilities_status" }); // FR9
+db.users.createIndex({ createdAt: 1 }, { name: "users_created_at" });                   // FR10 naudotojų aktyvumas
 
 // listings – FR4 paieška ir filtrai
 db.listings.createIndex({ title: "text", description: "text" },
@@ -312,18 +363,32 @@ function assertUser(id) {
   if (u.status === "blocked") throw new Error("Vartotojas užblokuotas");
   return u;
 }
+function hasCapability(user, cap) {
+  return Array.isArray(user?.capabilities) && user.capabilities.includes(cap);
+}
 function assertAdmin(id) {
   const u = assertUser(id);
-  if (u.role !== "admin") throw new Error("Reikalingos administratoriaus teisės");
+  if (!hasCapability(u, "admin")) throw new Error("Reikalingos administratoriaus teisės");
   return u;
 }
 
 // ---- FR1: registracija / prisijungimas --------------------------------
 function registerUser(d, at = new Date()) {
+  const caps = Array.isArray(d.capabilities) && d.capabilities.length ? d.capabilities : ["buyer"];
   return db.users.insertOne(clean({
-    firstName: d.firstName, lastName: d.lastName, email: d.email.toLowerCase(),
-    passwordHash: d.passwordHash, phone: d.phone, city: d.city,
-    role: "user", status: "active", ratingAvg: 0, ratingCount: 0, createdAt: at
+    firstName: d.firstName, // vardas
+    lastName: d.lastName, // pavardė
+    email: d.email.toLowerCase(), // el. paštas
+    passwordHash: d.passwordHash, // slaptažodžio hešas
+    phone: d.phone, // telefono numeris
+    city: d.city, // miestas
+    capabilities: caps, // pasirinktos funkcijos (pagal nutylėjimą pirkėjas)
+    sellerType: caps.includes("seller") ? (d.sellerType || "private") : undefined,
+    companyName: caps.includes("seller") && d.sellerType === "company" ? d.companyName : undefined,
+    status: "active", // paskyros būsena
+    ratingAvg: 0, // įvertinimų vidurkis
+    ratingCount: 0, // įvertinimų skaičius
+    createdAt: at // registracijos data
   })).insertedId;
 }
 // Backend: suranda vartotoją, palygina bcrypt hešą, tada Redis sukuria sesiją su TTL
@@ -335,17 +400,71 @@ function findUserForLogin(email) {
   return { ok: true, user: u };
 }
 
-// ---- FR9: rolės ---------------------------------------------------------
-function becomeSeller(userId, sellerType, companyName) {
-  assertUser(userId);
-  db.users.updateOne({ _id: userId, role: "user" },
-    { $set: clean({ role: "seller", sellerType, companyName: sellerType === "company" ? companyName : undefined }) });
+// ---- FR9: profilio funkcijos / rolės (viena ar kelios) ---------------
+const VALID_CAPABILITIES = ["buyer", "seller", "admin"];
+
+function setUserCapabilities(userId, capabilities, { sellerType, companyName, clearSellerFields = false } = {}) {
+  const u = assertUser(userId);
+  if (!Array.isArray(capabilities) || capabilities.length === 0 || capabilities.some(c => !VALID_CAPABILITIES.includes(c))) {
+    throw new Error("Netinkamas funkcijų sąrašas");
+  }
+  const uniqueCaps = [...new Set(capabilities)];
+  const hasSeller = uniqueCaps.includes("seller");
+  const resolvedSellerType = hasSeller ? (sellerType || u.sellerType || "private") : undefined;
+  const resolvedCompanyName = hasSeller && resolvedSellerType === "company"
+    ? (companyName || u.companyName)
+    : undefined;
+
+  const setFields = clean({
+    capabilities: uniqueCaps,
+    sellerType: resolvedSellerType,
+    companyName: resolvedCompanyName
+  });
+  const unsetFields = {};
+  if (!hasSeller && clearSellerFields) {
+    unsetFields.sellerType = "";
+    unsetFields.companyName = "";
+  } else if (hasSeller && resolvedSellerType !== "company") {
+    unsetFields.companyName = "";
+  }
+
+  const updateDoc = { $set: setFields };
+  if (Object.keys(unsetFields).length) updateDoc.$unset = unsetFields;
+  db.users.updateOne({ _id: userId }, updateDoc);
+}
+
+function toggleUserCapability(userId, capability, opts = {}) {
+  const u = assertUser(userId);
+  if (!VALID_CAPABILITIES.includes(capability)) throw new Error("Netinkama funkcija");
+  const current = Array.isArray(u.capabilities) ? [...u.capabilities] : ["buyer"];
+  const exists = current.includes(capability);
+  const next = exists ? current.filter(c => c !== capability) : [...current, capability];
+  if (next.length === 0) throw new Error("Vartotojas turi turėti bent vieną aktyvią funkciją");
+  setUserCapabilities(userId, next, opts);
+}
+
+// Suderinamumui: įjungia pardavėjo funkciją (išsaugant esamas funkcijas, pvz. ["buyer", "seller"])
+function becomeSeller(userId, sellerType = "private", companyName) {
+  const u = assertUser(userId);
+  const next = [...new Set([...(u.capabilities || ["buyer"]), "seller"])];
+  setUserCapabilities(userId, next, { sellerType, companyName });
 }
 function blockUser(adminId, targetId, reason, at = new Date()) {
   assertAdmin(adminId);
-  db.users.updateOne({ _id: targetId }, { $set: { status: "blocked", blockedAt: at, blockedBy: adminId, blockReason: reason } });
+  db.users.updateOne({ _id: targetId }, { $set: {
+    status: "blocked", // užblokuota būsena
+    blockedAt: at, // blokavimo data
+    blockedBy: adminId, // užblokavusio admin ID
+    blockReason: reason // blokavimo priežastis
+  } });
   db.listings.updateMany({ sellerId: targetId, status: "active" },
-    { $set: { status: "hidden", hiddenAt: at, hiddenBy: adminId, hiddenReason: "Savininkas užblokuotas", updatedAt: at } });
+    { $set: {
+      status: "hidden", // paslėpta būsena
+      hiddenAt: at, // paslėpimo data
+      hiddenBy: adminId, // paslėpusio admin ID
+      hiddenReason: "Savininkas užblokuotas", // paslėpimo priežastis
+      updatedAt: at // atnaujinimo data
+    } });
 }
 function unblockUser(adminId, targetId, at = new Date()) {
   assertAdmin(adminId);
@@ -367,20 +486,42 @@ function unhideListing(adminId, listingId, at = new Date()) {
 // ---- FR2: skelbimo sukūrimas ------------------------------------------
 function createListing(sellerId, d, at = new Date()) {
   const seller = assertUser(sellerId);
-  if (seller.role !== "seller") throw new Error("Skelbti gali tik pardavėjai");
+  if (!hasCapability(seller, "seller")) throw new Error("Skelbti gali tik vartotojai su įjungta pardavėjo funkcija");
   return db.listings.insertOne(clean({
-    sellerId,
-    title: d.title || `${d.make} ${d.model}${d.variant ? " " + d.variant : ""}`,
-    make: d.make, model: d.model, year: d.year, price: d.price, currency: "EUR",
-    mileage: d.mileage, fuel: d.fuel, gearbox: d.gearbox, bodyType: d.bodyType,
-    color: d.color, powerKw: d.powerKw, engineVolumeL: d.engineVolumeL,
-    description: d.description,
-    images: (d.images || []).map((url, i) => ({ url, isMain: i === 0, order: i })),
-    location: { city: d.city || seller.city },
-    status: "active", createdAt: at, updatedAt: at,
-    expiresAt: new Date(at.getTime() + LISTING_DAYS * DAY),     // FR13
-    renewedCount: 0, viewsCount: 0, favoritesCount: 0,
-    priceHistory: [{ price: d.price, changedAt: at }]           // FR17
+    sellerId, // pardavėjo ID
+    title: d.title || `${d.make} ${d.model}${d.variant ? " " + d.variant : ""}`, // skelbimo antraštė
+    make: d.make, // markė
+    model: d.model, // modelis
+    year: d.year, // pagaminimo metai
+    price: d.price, // kaina
+    currency: "EUR", // valiuta
+    mileage: d.mileage, // rida (km)
+    fuel: d.fuel, // kuro tipas
+    gearbox: d.gearbox, // pavarų dėžė
+    bodyType: d.bodyType, // kėbulo tipas
+    drivetrain: d.drivetrain, // varantieji ratai
+    vin: d.vin, // kėbulo (VIN) numeris
+    motUntil: d.motUntil, // techninės apžiūros galiojimo data
+    firstRegCountry: d.firstRegCountry, // pirmosios registracijos šalis
+    condition: d.condition, // automobilio būklė
+    color: d.color, // spalva
+    powerKw: d.powerKw, // galia (kW)
+    engineVolumeL: d.engineVolumeL, // variklio tūris (l)
+    description: d.description, // skelbimo aprašymas
+    images: (d.images || []).map((url, i) => ({
+      url, // nuotraukos kelias / URL
+      isMain: i === 0, // ar pagrindinė nuotrauka
+      order: i // nuotraukos eilės numeris
+    })),
+    location: { city: d.city || seller.city }, // vietovė (miestas)
+    status: "active", // skelbimo būsena
+    createdAt: at, // sukūrimo data
+    updatedAt: at, // atnaujinimo data
+    expiresAt: new Date(at.getTime() + LISTING_DAYS * DAY),     // FR13: galiojimo pabaigos data
+    renewedCount: 0, // pratęsimų skaičius
+    viewsCount: 0, // peržiūrų skaičius
+    favoritesCount: 0, // įsiminimų skaičius
+    priceHistory: [{ price: d.price, changedAt: at }]           // FR17: pradinė kainos istorija
   })).insertedId;
 }
 
@@ -392,7 +533,10 @@ function ownListing(listingId, sellerId) {
 }
 function updateListing(listingId, sellerId, changes, at = new Date()) {
   const l = ownListing(listingId, sellerId);
-  const ALLOWED = ["title", "year", "mileage", "color", "description", "fuel", "gearbox", "bodyType", "powerKw", "engineVolumeL"];
+  const ALLOWED = [
+    "title", "year", "mileage", "color", "description", "fuel", "gearbox", "bodyType",
+    "drivetrain", "vin", "motUntil", "firstRegCountry", "condition", "powerKw", "engineVolumeL"
+  ];
   const set = { updatedAt: at };
   for (const k of ALLOWED) if (changes[k] !== undefined) set[k] = changes[k];
   if (changes.images) set.images = changes.images.map((url, i) => ({ url, isMain: i === 0, order: i }));
@@ -443,7 +587,14 @@ function notifyExpiringListings(withinDays = 3, now = new Date()) {
 // ---- FR8: pranešimai -----------------------------------------------------
 function createNotification(userId, type, data, { at = new Date(), dedupeKey } = {}) {
   try {
-    return db.notifications.insertOne(clean({ userId, type, data, dedupeKey, isRead: false, createdAt: at })).insertedId;
+    return db.notifications.insertOne(clean({
+      userId, // gavėjo ID
+      type, // pranešimo tipas
+      data, // papildomi duomenys
+      dedupeKey, // dublikatų raktas
+      isRead: false, // ar perskaitytas
+      createdAt: at // sukūrimo data
+    })).insertedId;
   } catch (e) {
     if (e.code === 11000) return null;     // toks pranešimas jau buvo išsiųstas
     throw e;
@@ -471,6 +622,9 @@ function buildListingQuery(f = {}) {
   if (f.fuel) q.fuel = inOrEq(f.fuel);
   if (f.gearbox) q.gearbox = inOrEq(f.gearbox);
   if (f.bodyType) q.bodyType = inOrEq(f.bodyType);
+  if (f.drivetrain) q.drivetrain = inOrEq(f.drivetrain);
+  if (f.condition) q.condition = inOrEq(f.condition);
+  if (f.firstRegCountry) q.firstRegCountry = f.firstRegCountry;
   if (f.city) q["location.city"] = f.city;
   range(q, "price", f.priceMin, f.priceMax);
   range(q, "year", f.yearMin, f.yearMax);
@@ -485,7 +639,11 @@ function searchListings(p = {}) {
     year_desc: { year: -1, _id: 1 }, mileage_asc: { mileage: 1, _id: 1 }
   };
   let sortSpec = sorts[sort] || sorts.newest;
-  const proj = { title: 1, make: 1, model: 1, year: 1, price: 1, mileage: 1, fuel: 1, gearbox: 1, "location.city": 1, createdAt: 1, images: { $slice: 1 } };
+  const proj = {
+    title: 1, make: 1, model: 1, year: 1, price: 1, mileage: 1,
+    fuel: 1, gearbox: 1, drivetrain: 1, condition: 1, "location.city": 1,
+    createdAt: 1, images: { $slice: 1 }
+  };
   if (p.q && sort === "relevance") { proj.score = { $meta: "textScore" }; sortSpec = { score: { $meta: "textScore" } }; }
   const total = db.listings.countDocuments(query);
   const items = db.listings.find(query, proj).sort(sortSpec).skip((page - 1) * pageSize).limit(pageSize).toArray();
@@ -497,13 +655,56 @@ function logEvent(type, l, userId, at = new Date(), sessionId) {
   db.events.insertOne(eventDoc(type, l, userId, at, sessionId));
 }
 function eventDoc(type, l, userId, at, sessionId) {
-  return clean({ eventType: type, listingId: l._id, sellerId: l.sellerId, make: l.make, model: l.model, userId, sessionId, createdAt: at });
+  return clean({
+    eventType: type, // įvykio tipas
+    listingId: l._id, // skelbimo ID
+    sellerId: l.sellerId, // pardavėjo ID
+    make: l.make, // automobilio markė
+    model: l.model, // automobilio modelis
+    userId, // naudotojo ID
+    sessionId, // sesijos ID
+    createdAt: at // įvykio data
+  });
+}
+// 1. Paieškos filtrų aktyvumo įvykio fiksavimas
+function logSearchFilterEvent(filters = {}, resultsCount = 0, userId, sessionId, at = new Date()) {
+  const activeFilters = clean({
+    q: filters.q, // paieškos raktažodis
+    make: filters.make, // markė
+    model: filters.model, // modelis
+    priceMin: filters.priceMin, // kaina nuo
+    priceMax: filters.priceMax, // kaina iki
+    yearMin: filters.yearMin, // metai nuo
+    yearMax: filters.yearMax, // metai iki
+    mileageMax: filters.mileageMax, // rida iki
+    fuel: filters.fuel, // kuras
+    gearbox: filters.gearbox, // pavarų dėžė
+    bodyType: filters.bodyType, // kėbulo tipas
+    drivetrain: filters.drivetrain, // varantieji ratai
+    condition: filters.condition, // būklė
+    firstRegCountry: filters.firstRegCountry, // šalis
+    city: filters.city // miestas
+  });
+  db.events.insertOne(clean({
+    eventType: "search_filter", // paieškos filtrų įvykio tipas
+    userId, // naudotojo ID
+    sessionId, // sesijos ID
+    make: activeFilters.make, // pasirinkta markė (jei yra)
+    model: activeFilters.model, // pasirinktas modelis (jei yra)
+    filters: activeFilters, // aktyvių filtrų objektas
+    resultsCount, // rastų skelbimų skaičius
+    createdAt: at // įvykio data
+  }));
 }
 function addFavorite(userId, listingId, at = new Date()) {
   const l = db.listings.findOne({ _id: listingId, status: "active" }, { sellerId: 1, make: 1, model: 1 });
   if (!l) return { ok: false, reason: "listing_not_available" };
   try {
-    db.favorites.insertOne({ userId, listingId, createdAt: at });
+    db.favorites.insertOne({
+      userId, // naudotojo ID
+      listingId, // skelbimo ID
+      createdAt: at // įsiminimo data
+    });
   } catch (e) {
     if (e.code === 11000) return { ok: false, reason: "already_favorite" };   // „tik 1 kartą“
     throw e;
@@ -530,7 +731,11 @@ function startConversation(listingId, buyerId, text, at = new Date()) {
   if (l.sellerId.equals(buyerId)) throw new Error("Negalima rašyti pačiam sau");
   assertUser(buyerId);
   db.conversations.updateOne({ listingId, buyerId },
-    { $setOnInsert: { sellerId: l.sellerId, createdAt: at, lastMessageAt: at } }, { upsert: true });
+    { $setOnInsert: {
+      sellerId: l.sellerId, // pardavėjo ID
+      createdAt: at, // sukūrimo data
+      lastMessageAt: at // paskutinės žinutės data
+    } }, { upsert: true });
   const c = db.conversations.findOne({ listingId, buyerId });
   sendMessage(c._id, buyerId, text, at);
   return c._id;
@@ -540,7 +745,12 @@ function sendMessage(conversationId, senderId, text, at = new Date()) {
   if (!c) throw new Error("Pokalbis nerastas");
   if (!(c.buyerId.equals(senderId) || c.sellerId.equals(senderId))) throw new Error("Vartotojas nėra pokalbio dalyvis");
   assertUser(senderId);
-  db.messages.insertOne({ conversationId, senderId, text, createdAt: at });
+  db.messages.insertOne({
+    conversationId, // pokalbio ID
+    senderId, // siuntėjo ID
+    text, // žinutės tekstas
+    createdAt: at // išsiuntimo data
+  });
   db.conversations.updateOne({ _id: conversationId }, { $set: { lastMessageAt: at, lastMessageText: text.slice(0, 100), lastSenderId: senderId } });
   const recipient = c.buyerId.equals(senderId) ? c.sellerId : c.buyerId;
   createNotification(recipient, "new_message", { conversationId, listingId: c.listingId, fromUserId: senderId }, { at });
@@ -570,7 +780,14 @@ function addReview(authorId, sellerId, rating, text, at = new Date()) {
   if (!db.messages.countDocuments({ conversationId: { $in: convIds }, senderId: authorId }))
     throw new Error("Atsiliepimą gali rašyti tik pirkėjas, kuris rašė pardavėjui");
   try {
-    db.reviews.insertOne(clean({ sellerId, authorId, conversationId: convIds[0], rating, text, createdAt: at }));
+    db.reviews.insertOne(clean({
+      sellerId, // pardavėjo ID
+      authorId, // autoriaus ID
+      conversationId: convIds[0], // pokalbio ID
+      rating, // įvertinimas balais
+      text, // atsiliepimo tekstas
+      createdAt: at // sukūrimo data
+    }));
   } catch (e) {
     if (e.code === 11000) throw new Error("Jūs jau parašėte atsiliepimą šiam pardavėjui");
     throw e;
@@ -580,7 +797,14 @@ function addReview(authorId, sellerId, rating, text, at = new Date()) {
 
 // ---- FR8: išsaugotos paieškos --------------------------------------------------------
 function createSavedSearch(userId, name, filters, { notify = true, at = new Date(), lastCheckedAt = at } = {}) {
-  return db.savedSearches.insertOne({ userId, name, filters, notify, createdAt: at, lastCheckedAt }).insertedId;
+  return db.savedSearches.insertOne({
+    userId, // naudotojo ID
+    name, // paieškos pavadinimas
+    filters, // filtrų objektas
+    notify, // ar siųsti pranešimus
+    createdAt: at, // sukūrimo data
+    lastCheckedAt // paskutinio tikrinimo data
+  }).insertedId;
 }
 // Paleisti periodiškai: randa naujus skelbimus ir sukuria pranešimus
 function processSavedSearches(now = new Date()) {
@@ -607,7 +831,14 @@ function reportListing(reporterId, listingId, reason, description, at = new Date
   if (!l) throw new Error("Skelbimas nerastas");
   if (l.sellerId.equals(reporterId)) throw new Error("Negalima skųstis savo skelbimu");
   try {
-    return db.reports.insertOne(clean({ listingId, reporterId, reason, description, status: "open", createdAt: at })).insertedId;
+    return db.reports.insertOne(clean({
+      listingId, // skelbimo ID
+      reporterId, // skundėjo ID
+      reason, // skundo priežastis
+      description, // skundo aprašymas
+      status: "open", // skundo būsena
+      createdAt: at // pateikimo data
+    })).insertedId;
   } catch (e) {
     if (e.code === 11000) throw new Error("Jūs jau pateikėte skundą dėl šio skelbimo");
     throw e;
@@ -685,6 +916,192 @@ function listingsPerPeriod(unit = "week") {
   ]).toArray();
 }
 
+// 1. Paieškos filtrų aktyvumas (kurie filtrai ir reikšmės naudojami dažniausiai)
+function searchFilterActivity(days = 30, limit = 15) {
+  return db.events.aggregate([
+    { $match: { eventType: "search_filter", createdAt: { $gte: ago(days) }, filters: { $type: "object" } } },
+    { $project: { pairs: { $objectToArray: "$filters" }, resultsCount: 1 } },
+    { $unwind: "$pairs" },
+    { $match: { "pairs.v": { $ne: null } } },
+    { $group: {
+      _id: {
+        filterKey: "$pairs.k",
+        filterValue: { $cond: [{ $isArray: "$pairs.v" }, { $toString: { $arrayElemAt: ["$pairs.v", 0] } }, { $toString: "$pairs.v" }] }
+      },
+      uses: { $sum: 1 },
+      avgResults: { $avg: "$resultsCount" },
+      zeroResultSearches: { $sum: { $cond: [{ $eq: ["$resultsCount", 0] }, 1, 0] } }
+    } },
+    { $project: {
+      _id: 0,
+      filterKey: "$_id.filterKey",
+      filterValue: "$_id.filterValue",
+      uses: 1,
+      avgResults: { $round: ["$avgResults", 1] },
+      zeroResultSearches: 1
+    } },
+    { $sort: { uses: -1 } },
+    { $limit: limit }
+  ]).toArray();
+}
+
+// 2. Koks procentas peržiūrėjusių skelbimą įsideda į mėgstamiausius
+function viewToFavoriteRate(days = 30) {
+  return db.events.aggregate([
+    { $match: { eventType: { $in: ["view", "favorite_add"] }, createdAt: { $gte: ago(days) } } },
+    { $group: {
+      _id: null,
+      views: { $sum: { $cond: [{ $eq: ["$eventType", "view"] }, 1, 0] } },
+      favoritesAdded: { $sum: { $cond: [{ $eq: ["$eventType", "favorite_add"] }, 1, 0] } }
+    } },
+    { $project: {
+      _id: 0,
+      views: 1,
+      favoritesAdded: 1,
+      favoriteRatePct: {
+        $cond: [
+          { $gt: ["$views", 0] },
+          { $round: [{ $multiply: [{ $divide: ["$favoritesAdded", "$views"] }, 100] }, 2] },
+          0
+        ]
+      }
+    } }
+  ]).toArray()[0] || { views: 0, favoritesAdded: 0, favoriteRatePct: 0 };
+}
+
+// 3. Kainų dinamika pagal markę ir modelį + atpigintų skelbimų kiekis
+function priceStatsByMakeModel() {
+  return db.listings.aggregate([
+    { $match: { status: { $in: ["active", "sold"] } } },
+    { $addFields: {
+      initialPrice: { $arrayElemAt: ["$priceHistory.price", 0] },
+      wasPriceDropped: { $gt: [{ $arrayElemAt: ["$priceHistory.price", 0] }, "$price"] }
+    } },
+    { $group: {
+      _id: { make: "$make", model: "$model" },
+      listingsCount: { $sum: 1 },
+      avgPrice: { $avg: "$price" },
+      minPrice: { $min: "$price" },
+      maxPrice: { $max: "$price" },
+      priceDroppedCount: { $sum: { $cond: ["$wasPriceDropped", 1, 0] } },
+      avgDiscountEur: {
+        $avg: { $cond: ["$wasPriceDropped", { $subtract: ["$initialPrice", "$price"] }, 0] }
+      }
+    } },
+    { $project: {
+      _id: 0,
+      make: "$_id.make",
+      model: "$_id.model",
+      listingsCount: 1,
+      avgPrice: { $round: ["$avgPrice", 0] },
+      minPrice: 1,
+      maxPrice: 1,
+      priceDroppedCount: 1,
+      avgDiscountEur: { $round: ["$avgDiscountEur", 0] }
+    } },
+    { $sort: { listingsCount: -1, avgPrice: -1 } }
+  ]).toArray();
+}
+
+// 4. Pardavėjų ir rinkos segmentai (sellerType, bodyType, fuel, drivetrain, condition)
+function marketAndSellerSegments() {
+  const bySellerType = db.listings.aggregate([
+    { $lookup: { from: "users", localField: "sellerId", foreignField: "_id", as: "seller" } },
+    { $unwind: "$seller" },
+    { $group: {
+      _id: { $ifNull: ["$seller.sellerType", "unknown"] },
+      listingsCount: { $sum: 1 },
+      activeListings: { $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] } },
+      soldListings: { $sum: { $cond: [{ $eq: ["$status", "sold"] }, 1, 0] } },
+      avgPrice: { $avg: "$price" },
+      avgSellerRating: { $avg: "$seller.ratingAvg" }
+    } },
+    { $project: {
+      _id: 0,
+      sellerType: "$_id",
+      listingsCount: 1,
+      activeListings: 1,
+      soldListings: 1,
+      avgPrice: { $round: ["$avgPrice", 0] },
+      avgSellerRating: { $round: ["$avgSellerRating", 2] }
+    } },
+    { $sort: { listingsCount: -1 } }
+  ]).toArray();
+
+  const byMarketSegment = db.listings.aggregate([
+    { $match: { status: "active" } },
+    { $group: {
+      _id: {
+        bodyType: "$bodyType",
+        fuel: "$fuel",
+        drivetrain: { $ifNull: ["$drivetrain", "unspecified"] },
+        condition: { $ifNull: ["$condition", "unspecified"] }
+      },
+      count: { $sum: 1 },
+      avgPrice: { $avg: "$price" },
+      avgMileage: { $avg: "$mileage" }
+    } },
+    { $project: {
+      _id: 0,
+      bodyType: "$_id.bodyType",
+      fuel: "$_id.fuel",
+      drivetrain: "$_id.drivetrain",
+      condition: "$_id.condition",
+      count: 1,
+      avgPrice: { $round: ["$avgPrice", 0] },
+      avgMileage: { $round: ["$avgMileage", 0] }
+    } },
+    { $sort: { count: -1 } }
+  ]).toArray();
+
+  return { bySellerType, byMarketSegment };
+}
+
+// 5. Naudotojų aktyvumas pagal laikotarpį (registracijos, prisijungimai, veiksmai)
+function userActivityPerPeriod(unit = "day", days = 30) {
+  const fromDate = ago(days);
+
+  const registrations = db.users.aggregate([
+    { $match: { createdAt: { $gte: fromDate } } },
+    { $group: {
+      _id: { $dateToString: { format: PERIOD_FORMAT[unit], date: "$createdAt" } },
+      newUsers: { $sum: 1 }
+    } },
+    { $sort: { _id: 1 } }
+  ]).toArray();
+
+  const logins = db.users.aggregate([
+    { $match: { lastLoginAt: { $gte: fromDate } } },
+    { $group: {
+      _id: { $dateToString: { format: PERIOD_FORMAT[unit], date: "$lastLoginAt" } },
+      activeLogins: { $sum: 1 }
+    } },
+    { $sort: { _id: 1 } }
+  ]).toArray();
+
+  const actions = db.events.aggregate([
+    { $match: { createdAt: { $gte: fromDate } } },
+    { $group: {
+      _id: { period: { $dateToString: { format: PERIOD_FORMAT[unit], date: "$createdAt" } }, eventType: "$eventType" },
+      count: { $sum: 1 }
+    } },
+    { $group: {
+      _id: "$_id.period",
+      eventsByType: { $push: { k: "$_id.eventType", v: "$count" } },
+      totalEvents: { $sum: "$count" }
+    } },
+    { $project: {
+      _id: 0,
+      period: "$_id",
+      totalEvents: 1,
+      eventsByType: { $arrayToObject: "$eventsByType" }
+    } },
+    { $sort: { period: 1 } }
+  ]).toArray();
+
+  return { registrations, logins, actions };
+}
+
 // ---- FR11: duomenų archyvas ----------------------------------------------------------------------
 function exportUserArchive(userId) {
   const convs = db.conversations.find({ $or: [{ buyerId: userId }, { sellerId: userId }] }).toArray();
@@ -706,7 +1123,7 @@ function exportUserArchive(userId) {
 // ---- FR15: pardavėjo profilis -----------------------------------------------------------------------
 function sellerProfile(sellerId) {
   return db.users.aggregate([
-    { $match: { _id: sellerId, role: "seller" } },
+    { $match: { _id: sellerId, capabilities: "seller" } },
     { $lookup: { from: "listings", let: { sid: "$_id" }, as: "activeListings", pipeline: [
         { $match: { $expr: { $and: [{ $eq: ["$sellerId", "$$sid"] }, { $eq: ["$status", "active"] }] } } },
         { $sort: { createdAt: -1 } },
@@ -752,260 +1169,4 @@ function recentPriceDrops(limit = 10) {
         change: { $subtract: ["$last.price", "$prev.price"] } } },
     { $match: { change: { $lt: 0 } } }, { $sort: { changedAt: -1 } }, { $limit: limit }
   ]).toArray();
-}
-
-// =====================================================================
-// 4. TESTINIAI DUOMENYS
-// =====================================================================
-print("\nKuriami testiniai duomenys...");
-const HASH = "$2b$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ012345"; // pavyzdinis, ne tikras
-
-// ---- Vartotojai (FR1, FR9) ----
-const uAdmin = db.users.insertOne({ firstName: "Admin", lastName: "Sistema", email: "admin@autoportalas.lt", passwordHash: HASH,
-  phone: "+37060000000", city: "Vilnius", role: "admin", status: "active", ratingAvg: 0, ratingCount: 0, createdAt: ago(120) }).insertedId;
-
-const uJonas = registerUser({ firstName: "Jonas", lastName: "Kazlauskas", email: "jonas.kazlauskas@gmail.com", passwordHash: HASH,
-  phone: "+37060011111", city: "Vilnius" }, ago(90));
-becomeSeller(uJonas, "private");
-
-const uAuto = registerUser({ firstName: "Marius", lastName: "Petrauskas", email: "info@autokaunas.lt", passwordHash: HASH,
-  phone: "+37060022222", city: "Kaunas" }, ago(80));
-becomeSeller(uAuto, "company", "UAB Auto Kaunas");
-
-const uIeva = registerUser({ firstName: "Ieva", lastName: "Jonaitytė", email: "ieva.jonaityte@gmail.com", passwordHash: HASH,
-  phone: "+37060033333", city: "Klaipėda" }, ago(60));
-const uTomas = registerUser({ firstName: "Tomas", lastName: "Stankevičius", email: "tomas.stankevicius@gmail.com", passwordHash: HASH,
-  phone: "+37060044444", city: "Vilnius" }, ago(55));
-const uDarius = registerUser({ firstName: "Darius", lastName: "Vaitkus", email: "darius.vaitkus@gmail.com", passwordHash: HASH,
-  phone: "+37060055555", city: "Šiauliai" }, ago(30));
-becomeSeller(uDarius, "private");
-
-// ---- Skelbimai (FR2, FR13, FR17) ----
-const lA4 = createListing(uJonas, { make: "Audi", model: "A4", variant: "2.0 TDI Avant", year: 2016, price: 8200, mileage: 212000,
-  fuel: "diesel", gearbox: "manual", bodyType: "wagon", color: "Juoda", powerKw: 110, engineVolumeL: 2.0, city: "Vilnius",
-  description: "Prižiūrėtas universalas, pirmas savininkas Lietuvoje, visa aptarnavimo istorija. Naujos sankabos, nauji stabdžiai.",
-  images: ["/uploads/audi-a4-1.jpg", "/uploads/audi-a4-2.jpg", "/uploads/audi-a4-3.jpg"] }, ago(38));
-const lGolf = createListing(uJonas, { make: "Volkswagen", model: "Golf", variant: "1.4 TSI", year: 2014, price: 5200, mileage: 168000,
-  fuel: "petrol", gearbox: "manual", bodyType: "hatchback", color: "Balta", powerKw: 90, engineVolumeL: 1.4, city: "Vilnius",
-  description: "Ekonomiškas miesto automobilis, nauja baterija, kondicionierius veikia. Galima apžiūrėti bet kuriuo metu.",
-  images: ["/uploads/golf-1.jpg", "/uploads/golf-2.jpg"] }, ago(28));
-const lA6 = createListing(uJonas, { make: "Audi", model: "A6", variant: "3.0 TDI", year: 2013, price: 9900, mileage: 245000,
-  fuel: "diesel", gearbox: "automatic", bodyType: "sedan", color: "Juoda", powerKw: 150, engineVolumeL: 3.0, city: "Vilnius",
-  description: "Galingas ir patogus sedanas ilgoms kelionėms. Oda, navigacija, šildomos sėdynės.",
-  images: ["/uploads/audi-a6-1.jpg", "/uploads/audi-a6-2.jpg"] }, ago(9));
-const lAstra = createListing(uJonas, { make: "Opel", model: "Astra", variant: "1.6", year: 2010, price: 2100, mileage: 245000,
-  fuel: "petrol", gearbox: "manual", bodyType: "hatchback", color: "Raudona", powerKw: 85, engineVolumeL: 1.6, city: "Vilnius",
-  description: "Pigus automobilis kasdienėms kelionėms. Techninė apžiūra iki kitų metų.",
-  images: ["/uploads/astra-1.jpg"] }, ago(45));
-
-const lBmw = createListing(uAuto, { make: "BMW", model: "320d", variant: "xDrive", year: 2017, price: 13900, mileage: 154000,
-  fuel: "diesel", gearbox: "automatic", bodyType: "sedan", color: "Pilka", powerKw: 140, engineVolumeL: 2.0, city: "Kaunas",
-  description: "Pilnų varančiųjų ratų BMW, automatinė pavarų dėžė, LED žibintai. Garantija 12 mėnesių.",
-  images: ["/uploads/bmw-320d-1.jpg", "/uploads/bmw-320d-2.jpg", "/uploads/bmw-320d-3.jpg"] }, ago(25));
-const lCorolla = createListing(uAuto, { make: "Toyota", model: "Corolla", variant: "1.8 Hybrid", year: 2019, price: 16500, mileage: 89000,
-  fuel: "hybrid", gearbox: "automatic", bodyType: "sedan", color: "Sidabrinė", powerKw: 90, engineVolumeL: 1.8, city: "Kaunas",
-  description: "Taupus hibridas, vidutinės sąnaudos apie 4,5 l/100 km. Vienas savininkas, servisas pas oficialų atstovą.",
-  images: ["/uploads/corolla-1.jpg", "/uploads/corolla-2.jpg"] }, ago(14));
-const lOctavia = createListing(uAuto, { make: "Škoda", model: "Octavia", variant: "2.0 TDI", year: 2015, price: 6900, mileage: 231000,
-  fuel: "diesel", gearbox: "manual", bodyType: "wagon", color: "Mėlyna", powerKw: 110, engineVolumeL: 2.0, city: "Kaunas",
-  description: "Erdvus universalas šeimai, didelis bagažinės tūris, patikimas variklis.",
-  images: ["/uploads/octavia-1.jpg"] }, ago(25));
-const lTesla = createListing(uAuto, { make: "Tesla", model: "Model 3", variant: "Long Range", year: 2020, price: 24500, mileage: 62000,
-  fuel: "electric", gearbox: "automatic", bodyType: "sedan", color: "Balta", powerKw: 258, city: "Kaunas",
-  description: "Elektromobilis su 500 km nuotoliu, autopilotas, baterijos būklė 94 %. Pridedamas namų krovimo adapteris.",
-  images: ["/uploads/tesla-m3-1.jpg", "/uploads/tesla-m3-2.jpg", "/uploads/tesla-m3-3.jpg"] }, ago(6));
-
-const lFocus = createListing(uDarius, { make: "Ford", model: "Focus", variant: "1.6 TDCi", year: 2012, price: 3300, mileage: 198000,
-  fuel: "diesel", gearbox: "manual", bodyType: "wagon", color: "Pilka", powerKw: 80, engineVolumeL: 1.6, city: "Šiauliai",
-  description: "Patikimas automobilis, šviežiai keistas tepalas ir filtrai.",
-  images: ["/uploads/focus-1.jpg"] }, ago(12));
-
-// ---- Kainų pokyčiai (FR17), pratęsimas (FR13), „parduota“ (FR3) ----
-changePrice(lA4, uJonas, 7900, ago(20));
-changePrice(lA4, uJonas, 7450, ago(5));
-changePrice(lBmw, uAuto, 12900, ago(8));
-changePrice(lCorolla, uAuto, 15800, ago(2));
-renewListing(lA4, uJonas, ago(20));          // A4 buvo 38 d. senumo, todėl pratęsiamas
-markSold(lOctavia, uAuto, ago(10));
-updateListing(lGolf, uJonas, { description: "Ekonomiškas miesto automobilis, nauja baterija, kondicionierius veikia. Kaina šiek tiek derinama." }, ago(3));
-
-// ---- Mėgstamiausi (FR5) ----
-addFavorite(uIeva, lA4, ago(13));
-addFavorite(uIeva, lBmw, ago(12));
-addFavorite(uIeva, lCorolla, ago(10));
-addFavorite(uIeva, lA6, ago(4));
-addFavorite(uTomas, lA4, ago(9));
-addFavorite(uTomas, lTesla, ago(5));
-
-// ---- Pokalbiai ir žinutės (FR6) ----
-const cA4 = startConversation(lA4, uIeva, "Sveiki, ar skelbimas dar aktualus?", ago(14, 0));
-sendMessage(cA4, uJonas, "Sveiki, taip, aktualus. Galite atvažiuoti apžiūrėti.", ago(14, 25));
-sendMessage(cA4, uIeva, "Ačiū. Ar galima derėtis dėl kainos?", ago(13, 600));
-sendMessage(cA4, uJonas, "Galima, iki 7300 € galime susitarti.", ago(13, 640));
-
-const cBmw = startConversation(lBmw, uTomas, "Laba diena, ar automobilis turi servisų istoriją?", ago(7, 0));
-sendMessage(cBmw, uAuto, "Laba diena, taip, turime visas serviso sąskaitas ir pridedame prie pirkimo.", ago(7, 45));
-sendMessage(cBmw, uTomas, "Puiku, rytoj atvažiuosiu pasižiūrėti.", ago(7, 90));
-
-const cTesla = startConversation(lTesla, uIeva, "Sveiki, ar galima išbandyti automobilį?", ago(4, 0));
-sendMessage(cTesla, uAuto, "Sveiki, žinoma, galime susitarti dėl bandomojo važiavimo.", ago(4, 30));
-
-const cGolf = startConversation(lGolf, uTomas, "Labas, ar yra korozijos pėdsakų?", ago(11, 0));
-sendMessage(cGolf, uJonas, "Labas, korozijos nėra, galiu atsiųsti papildomų nuotraukų.", ago(11, 60));
-
-// ---- Atsiliepimai (FR7) ----
-addReview(uIeva, uJonas, 5, "Greitai atsakė, automobilis atitiko aprašymą.", ago(3));
-addReview(uTomas, uAuto, 4, "Profesionalus aptarnavimas, tik laukti teko ilgokai.", ago(2));
-addReview(uIeva, uAuto, 5, "Viskas sklandžiai, rekomenduoju.", ago(1));
-addReview(uTomas, uJonas, 3, "Automobilis geras, bet pardavėjas atsakinėjo lėtai.", ago(1, 120));
-
-// ---- Išsaugotos paieškos (FR8) ----
-createSavedSearch(uIeva, "Audi dyzelis iki 9000 €", { make: "Audi", fuel: "diesel", priceMax: 9000, yearMin: 2013 },
-  { at: ago(45), lastCheckedAt: ago(40) });
-createSavedSearch(uTomas, "Hibridai ir elektromobiliai", { fuel: ["hybrid", "electric"], priceMax: 25000 },
-  { at: ago(35), lastCheckedAt: ago(30) });
-createSavedSearch(uIeva, "VW nuo 2012", { make: "Volkswagen", yearMin: 2012 },
-  { at: ago(5), lastCheckedAt: ago(3) });
-
-// ---- Įvykiai (FR10, FR14): peržiūros ir telefono paspaudimai ----
-let seedN = 42;
-const rnd = () => (seedN = (seedN * 1664525 + 1013904223) % 4294967296) / 4294967296;
-const allListings = db.listings.find().toArray();
-const viewPlan = new Map([[lA4, 14], [lGolf, 9], [lBmw, 12], [lCorolla, 11], [lOctavia, 7], [lA6, 8], [lTesla, 10], [lAstra, 3], [lFocus, 4]].map(([k, v]) => [k.toString(), v]));
-const phonePlan = new Map([[lA4, 3], [lBmw, 2], [lTesla, 2], [lCorolla, 2], [lGolf, 1]].map(([k, v]) => [k.toString(), v]));
-const viewers = [uIeva, uTomas];
-const events = [];
-for (const l of allListings) {
-  const span = Date.now() - l.createdAt.getTime();
-  for (let i = 0; i < (viewPlan.get(l._id.toString()) || 0); i++) {
-    const at = new Date(l.createdAt.getTime() + rnd() * span);
-    const logged = rnd() < 0.5;
-    events.push(eventDoc("view", l, logged ? viewers[Math.floor(rnd() * 2)] : undefined, at, logged ? undefined : "sess-" + Math.floor(rnd() * 1e6)));
-  }
-  for (let i = 0; i < (phonePlan.get(l._id.toString()) || 0); i++) {
-    events.push(eventDoc("phone_click", l, viewers[Math.floor(rnd() * 2)], new Date(l.createdAt.getTime() + rnd() * span)));
-  }
-}
-db.events.insertMany(events);
-db.events.aggregate([{ $match: { eventType: "view" } }, { $group: { _id: "$listingId", n: { $sum: 1 } } }])
-  .forEach(r => db.listings.updateOne({ _id: r._id }, { $set: { viewsCount: r.n } }));
-
-// ---- Skundai (FR12) ----
-const rep1 = reportListing(uTomas, lFocus, "fake_photos", "Nuotrauka paimta iš kito skelbimo.", ago(8));
-resolveReport(uAdmin, rep1, "user_blocked", "Nuotraukos kopijuotos, pardavėjas užblokuotas.", ago(7));
-reportListing(uIeva, lA6, "wrong_info", "Skelbime nurodyta rida skiriasi nuo realios.", ago(1));
-
-// ---- Periodinės užduotys (FR8, FR13) ----
-expireListings();               // lAstra (45 d.) pasidaro „expired“
-notifyExpiringListings(3);      // lGolf (28 d.) netrukus baigs galioti
-processSavedSearches();         // sukuria pranešimus pagal išsaugotas paieškas
-
-print("Testiniai duomenys sukurti.");
-
-// =====================================================================
-// 5. DEMO UŽKLAUSOS (kiekvienam FR)
-// =====================================================================
-const section = (t) => print("\n=== " + t + " ===");
-const row = (l) => `${l.title} | ${l.year} m. | ${l.price} € | ${l.mileage} km | ${l.location.city}`;
-const day = (d) => d.toISOString().slice(0, 10);
-
-section("Kolekcijų dydžiai");
-db.getCollectionNames().sort().forEach(n => print(n.padEnd(16), db.getCollection(n).countDocuments()));
-
-section("FR1 Prisijungimas");
-let lr = findUserForLogin("IEVA.jonaityte@gmail.com");
-print("Ieva:", lr.ok, lr.user.firstName, lr.user.lastName, "|", lr.user.city);
-print("Užblokuotas Darius:", JSON.stringify(findUserForLogin("darius.vaitkus@gmail.com")));
-print("Neegzistuojantis:", JSON.stringify(findUserForLogin("nera@nera.lt")));
-
-section("FR2/FR4 Paieška: tekstas „audi“, kaina iki 10000, pigiausi pirma");
-let s = searchListings({ q: "audi", priceMax: 10000, sort: "price_asc" });
-print("Rasta:", s.total); s.items.forEach(l => print(" -", row(l)));
-
-section("FR4 Filtrai: dyzelis, nuo 2015 m., rida iki 200000, naujausi pirma");
-s = searchListings({ fuel: "diesel", yearMin: 2015, mileageMax: 200000 });
-print("Rasta:", s.total); s.items.forEach(l => print(" -", row(l)));
-
-section("FR4 Tekstas „hibridas“ pagal aprašymą ir kelių kuro tipų filtras");
-s = searchListings({ q: "hibridas", sort: "relevance" }); s.items.forEach(l => print(" -", row(l)));
-s = searchListings({ fuel: ["hybrid", "electric"], sort: "price_desc" }); s.items.forEach(l => print(" -", row(l)));
-
-section("FR4 Puslapiavimas: 2 puslapis po 3 skelbimus, rūšiavimas pagal kainą");
-s = searchListings({ sort: "price_asc", page: 2, pageSize: 3 });
-print(`Iš viso ${s.total}, puslapių ${s.pages}`); s.items.forEach(l => print(" -", row(l)));
-
-section("FR3 Skelbimų statusai");
-db.listings.aggregate([{ $group: { _id: "$status", n: { $sum: 1 }, titles: { $push: "$title" } } }, { $sort: { _id: 1 } }])
-  .forEach(r => print(r._id.padEnd(8), r.n, "|", r.titles.join("; ")));
-
-section("FR5 Ievos mėgstamiausi ir bandymas pridėti dar kartą");
-listFavorites(uIeva).forEach(f => print(" -", f.title, f.price + " €", `(${day(f.addedAt)})`));
-print("Pridėti A4 antrą kartą:", JSON.stringify(addFavorite(uIeva, lA4)));
-
-section("FR6 Ievos pokalbiai ir A4 pokalbio žinutės");
-myConversations(uIeva).forEach(c => print(" -", c.listing, `[${c.myRole}]`, "|", c.lastMessageText));
-conversationMessages(cA4).forEach(m => print("  ", m.senderId.equals(uIeva) ? "Ieva :" : "Jonas:", m.text));
-
-section("FR7 Atsiliepimai");
-db.users.find({ role: "seller" }, { firstName: 1, companyName: 1, ratingAvg: 1, ratingCount: 1 })
-  .forEach(u => print(" -", u.companyName || u.firstName, "| vidurkis:", u.ratingAvg, "| atsiliepimų:", u.ratingCount));
-try { addReview(uTomas, uDarius, 1, "Nesikalbėjome"); } catch (e) { print("Tomas -> Darius:", e.message); }
-try { addReview(uIeva, uJonas, 4, "Antras bandymas"); } catch (e) { print("Ieva -> Jonas (antras kartas):", e.message); }
-
-section("FR8 Išsaugotos paieškos ir pranešimai");
-db.savedSearches.find().forEach(x => print(" -", x.name, JSON.stringify(x.filters)));
-[["Ieva", uIeva], ["Tomas", uTomas], ["Jonas", uJonas], ["Marius (Auto Kaunas)", uAuto]].forEach(([n, id]) => {
-  print(n + ":");
-  getNotifications(id).forEach(x => print("   *", x.type, x.data && (x.data.title || x.data.decision || "")));
-});
-
-section("FR9 Rolės ir blokavimas");
-db.users.aggregate([{ $group: { _id: { role: "$role", status: "$status" }, n: { $sum: 1 } } }, { $sort: { "_id.role": 1 } }])
-  .forEach(r => print(" -", r._id.role.padEnd(7), r._id.status.padEnd(8), r.n));
-db.users.find({ status: "blocked" }).forEach(u => print(" Užblokuotas:", u.email, "| priežastis:", u.blockReason, "| admin:", u.blockedBy.equals(uAdmin)));
-
-section("FR10 Analitika");
-print("Peržiūros pagal dieną (paskutinės 7 d.):");
-viewsPerPeriod("day", 7).forEach(r => print("  ", r._id, r.views));
-print("Populiariausios markės (peržiūros / telefono paspaudimai):");
-topMakes(30, 5).forEach(r => print("  ", r._id.padEnd(11), r.views, "/", r.phoneClicks));
-print("Vidutinė kaina pagal markę (aktyvūs skelbimai):");
-avgPriceByMake().forEach(r => print("  ", r._id.padEnd(11), "skelbimų:", r.listings, "| vid.:", r.avgPrice, "€"));
-print("Skelbimų skaičius per savaitę:");
-listingsPerPeriod("week").forEach(r => print("  ", r._id, r.listings));
-
-section("FR11 Duomenų archyvas (Ievos)");
-const arch = exportUserArchive(uIeva);
-print("Laukai:", Object.keys(arch).join(", "));
-print(`Skelbimų: ${arch.listings.length}, pokalbių: ${arch.conversations.length}, žinučių: ${arch.messages.length}, ` +
-      `parašytų atsiliepimų: ${arch.reviewsWritten.length}, mėgstamų: ${arch.favorites.length}, paieškų: ${arch.savedSearches.length}`);
-print("Slaptažodžio hešo archyve nėra:", arch.user.passwordHash === undefined);
-const archJonas = exportUserArchive(uJonas);
-print(`Jono archyvas: skelbimų ${archJonas.listings.length}, žinučių ${archJonas.messages.length}, gautų atsiliepimų ${archJonas.reviewsReceived.length}`);
-
-section("FR12 Skundai");
-db.reports.find().forEach(r => print(" -", r.reason.padEnd(11), r.status.padEnd(9), r.decision || "-", "|", r.description));
-print("Paslėptas skelbimas:", JSON.stringify(db.listings.findOne({ _id: lFocus }, { title: 1, status: 1, hiddenReason: 1, _id: 0 })));
-
-section("FR13 Galiojimas");
-db.listings.find({}, { title: 1, status: 1, expiresAt: 1, renewedCount: 1 }).sort({ expiresAt: 1 })
-  .forEach(l => print(" -", l.title.padEnd(26), l.status.padEnd(8), "galioja iki", day(l.expiresAt), "| pratęsta:", l.renewedCount));
-
-section("FR14 Pardavėjo (Jono) statistika");
-sellerStats(uJonas).forEach(r => print(" -", r.title.padEnd(26), "peržiūros:", r.views, "| tel.:", r.phoneClicks, "| mėgstami:", r.favorites, "| žinutės:", r.messages));
-
-section("FR15 Pardavėjo profilis (UAB Auto Kaunas)");
-const prof = sellerProfile(uAuto);
-print(prof.companyName, "|", prof.city, "| įvertinimas:", prof.ratingAvg, `(${prof.ratingCount})`, "| narys nuo", day(prof.memberSince));
-prof.activeListings.forEach(l => print("  skelbimas:", l.title, l.price + " €"));
-prof.reviews.forEach(r => print("  atsiliepimas:", r.rating + "/5", r.author, "-", r.text));
-
-section("FR16 Panašūs skelbimai į Audi A4");
-similarListings(lA4, 3).forEach(l => print(" -", l.title, "|", l.year, "|", l.price, "€ | panašumo balas:", l.similarity));
-
-section("FR17 Kainos istorija: Audi A4");
-priceHistoryOf(lA4).forEach(h => print(" -", day(h.changedAt), h.price + " €", h.change ? `(${h.change > 0 ? "+" : ""}${h.change} €)` : "(pradinė)"));
-print("Naujausi kainų sumažinimai:");
-recentPriceDrops().forEach(l => print(" -", l.title, `${l.previousPrice} € -> ${l.price} € (${l.change} €)`));
-
-print("\nBaigta. Duomenų bazė: autoportalas");
+};

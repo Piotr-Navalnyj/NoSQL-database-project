@@ -48,6 +48,8 @@ export default function App() {
   const [conversations, setConversations] = useState([]);
   const [reports, setReports] = useState([]);
 
+  const isAdmin = Array.isArray(currentUser?.capabilities) && currentUser.capabilities.includes("admin");
+
   const api = async (url, options = {}) => {
     const res = await fetch(url, {
       ...options,
@@ -57,7 +59,11 @@ export default function App() {
         ...(options.headers || {})
       }
     });
-    return res.json();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && !data.error) {
+      return { ...data, error: `HTTP klaida (${res.status})` };
+    }
+    return data;
   };
 
   useEffect(() => {
@@ -227,21 +233,59 @@ export default function App() {
 
   async function handleDropPrice(listing) {
     const nextPrice = Math.max(500, listing.price - 500);
-    await api(`/api/listings/${listing._id}`, {
+    const data = await api(`/api/listings/${listing._id}`, {
       method: "PATCH",
       body: JSON.stringify({ price: nextPrice })
     });
+    if (data.error) {
+      setActionError(data.error);
+      return;
+    }
+    setActionError("");
     openListing(listing._id);
   }
 
   async function downloadArchive() {
     const data = await api("/api/users/me/archive");
+    if (data.error) {
+      setActionError(data.error);
+      return;
+    }
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = `archyvas-${currentUser?.email || "user"}.json`;
     a.click();
+  }
+
+  function getImageUrls(listing) {
+    if (!Array.isArray(listing?.images)) return [];
+    return listing.images
+      .map((img) => (typeof img === "string" ? img : img?.url))
+      .filter((url) => typeof url === "string" && url.trim().length > 0);
+  }
+
+  function renderListingThumbnails(listing) {
+    const urls = getImageUrls(listing);
+    return (
+      <div className="listing-media" aria-label="Skelbimo nuotraukos">
+        {urls.length > 0 ? (
+          urls.map((url, idx) => (
+            <div key={`${url}-${idx}`} className="listing-thumb-box">
+              <img
+                src={url}
+                alt={`${listing.title || "Automobilis"} nuotrauka ${idx + 1}`}
+                className="listing-thumb-img"
+                loading="lazy"
+              />
+            </div>
+          ))
+        ) : (
+          <div className="listing-thumb-box listing-thumb-empty">Nėra nuotraukos</div>
+        )}
+      </div>
+    );
   }
 
   function renderCarFields(car, setCar) {
@@ -258,6 +302,7 @@ export default function App() {
             <option value="petrol">Benzinas</option>
             <option value="hybrid">Hibridas</option>
             <option value="electric">Elektra</option>
+            <option value="lpg">LPG / Dujos</option>
           </select>
           <select value={car.gearbox} onChange={(e) => setCar({ ...car, gearbox: e.target.value })}>
             <option value="automatic">Automatinė</option>
@@ -301,7 +346,7 @@ export default function App() {
             </>
           )}
           <button className={tab === "analytics" ? "" : "secondary"} onClick={() => setTab("analytics")}>Analitika</button>
-          {currentUser?.role === "admin" && (
+          {isAdmin && (
             <button className={tab === "admin" ? "" : "secondary"} onClick={() => setTab("admin")}>Admin skundai</button>
           )}
         </nav>
@@ -369,7 +414,7 @@ export default function App() {
                   onChange={(e) => setFilters({ ...filters, q: e.target.value, page: 1 })} />
                 <select value={filters.make} onChange={(e) => setFilters({ ...filters, make: e.target.value, page: 1 })}>
                   <option value="">Visos markės</option>
-                  {["Audi", "BMW", "Volkswagen", "Toyota", "Tesla", "Škoda", "Opel", "Ford"].map((m) => (
+                  {["Audi", "BMW", "Volkswagen", "Toyota", "Tesla", "Škoda", "Opel", "Ford", "Kia"].map((m) => (
                     <option key={m} value={m}>{m}</option>
                   ))}
                 </select>
@@ -379,6 +424,7 @@ export default function App() {
                   <option value="petrol">Benzinas</option>
                   <option value="hybrid">Hibridas</option>
                   <option value="electric">Elektra</option>
+                  <option value="lpg">LPG / Dujos</option>
                 </select>
                 <input type="number" placeholder="Kaina iki €" value={filters.priceMax}
                   onChange={(e) => setFilters({ ...filters, priceMax: e.target.value, page: 1 })} />
@@ -397,29 +443,34 @@ export default function App() {
                 {currentUser ? (
                   <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
                     const result = await api("/api/saved-searches", { method: "POST", body: JSON.stringify({ name: `Paieška: ${filters.make || filters.q || "visi"}`, filters }) });
-                    alert(result.error || "Paieška išsaugota!");
+                    if (result.error) setActionError(result.error);
+                    else { setActionError(""); alert("Paieška išsaugota!"); }
                   }}>Išsaugoti paiešką</button>
                 ) : <span className="muted">Prisijunkite, kad išsaugotumėte paiešką.</span>}
               </div>
             </div>
 
-            <div className="grid">
+            <div className="listing-list">
               {listingsData.items?.map((l) => (
-                <div key={l._id} className="card">
-                  <h3>{l.title} ({l.year})</h3>
-                  <div className="price">{l.price} €</div>
-                  <p>{l.mileage} km · {l.fuel} · {l.gearbox} · {l.location?.city}</p>
-                  <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
-                  <div className="row">
-                    <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
-                    {currentUser ? (
-                      <button className="secondary" onClick={async () => {
-                        const r = await api(`/api/favorites/${l._id}`, { method: "POST" });
-                        alert(r.ok ? "Pridėta!" : r.error);
-                      }}>♥ Įsiminti</button>
-                    ) : (
-                      <button className="secondary" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>Prisijunkite norėdami įsiminti</button>
-                    )}
+                <div key={l._id} className="card listing-item-row">
+                  {renderListingThumbnails(l)}
+                  <div className="listing-item-info">
+                    <h3>{l.title} ({l.year})</h3>
+                    <div className="price">{l.price} €</div>
+                    <p>{l.mileage} km · {l.fuel} · {l.gearbox} · {l.location?.city}</p>
+                    <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
+                    <div className="row">
+                      <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
+                      {currentUser ? (
+                        <button className="secondary" onClick={async () => {
+                          const r = await api(`/api/favorites/${l._id}`, { method: "POST" });
+                          if (r.error) setActionError(r.error);
+                          else { setActionError(""); alert(r.ok ? "Pridėta!" : (r.reason || "Pridėta!")); }
+                        }}>♥ Įsiminti</button>
+                      ) : (
+                        <button className="secondary" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>Prisijunkite norėdami įsiminti</button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -459,7 +510,8 @@ export default function App() {
               {currentUser?._id !== selected.listing.sellerId && (
                 <button onClick={async () => {
                   const r = await api(`/api/listings/${selected.listing._id}/phone-click`, { method: "POST" });
-                  setPhoneShown(r.phone);
+                  if (r.error) setActionError(r.error);
+                  else setPhoneShown(r.phone);
                 }}>{phoneShown || "Rodyti telefono numerį"}</button>
               )}
 
@@ -468,12 +520,16 @@ export default function App() {
                   <button className="secondary" onClick={() => startEditing(selected.listing)}>Redaguoti skelbimą</button>
                   <button className="secondary" onClick={() => handleDropPrice(selected.listing)}>Sumažinti kainą 500 €</button>
                   <button className="secondary" onClick={async () => {
-                    await api(`/api/listings/${selected.listing._id}/renew`, { method: "POST" });
+                    const r = await api(`/api/listings/${selected.listing._id}/renew`, { method: "POST" });
+                    if (r.error) { setActionError(r.error); return; }
+                    setActionError("");
                     alert("Pratęsta 30 dienų!");
                     openListing(selected.listing._id);
                   }}>Pratęsti 30 d.</button>
                   <button className="danger" onClick={async () => {
-                    await api(`/api/listings/${selected.listing._id}/sold`, { method: "POST" });
+                    const r = await api(`/api/listings/${selected.listing._id}/sold`, { method: "POST" });
+                    if (r.error) { setActionError(r.error); return; }
+                    setActionError("");
                     setSelected(null);
                     loadListings();
                   }}>Pažymėti „Parduota“</button>
@@ -486,7 +542,8 @@ export default function App() {
                     method: "POST",
                     body: JSON.stringify({ reason: "wrong_info", description: "Įtartina rida" })
                   });
-                  alert(r.ok ? "Skundas užregistruotas!" : r.error);
+                  if (r.error) setActionError(r.error);
+                  else { setActionError(""); alert(r.ok ? "Skundas užregistruotas!" : "Skundas užregistruotas!"); }
                 }}>Pranešti apie skelbimą</button>
               )}
             </div>
@@ -505,10 +562,12 @@ export default function App() {
                   <input style={{ flex: 1 }} placeholder="Jūsų žinutė..." value={msgText} onChange={(e) => setMsgText(e.target.value)} />
                   <button onClick={async () => {
                     if (!msgText) return;
-                    await api(`/api/listings/${selected.listing._id}/messages`, {
+                    const r = await api(`/api/listings/${selected.listing._id}/messages`, {
                       method: "POST",
                       body: JSON.stringify({ text: msgText })
                     });
+                    if (r.error) { setActionError(r.error); return; }
+                    setActionError("");
                     setMsgText("");
                     alert("Žinutė išsiųsta!");
                   }}>Siųsti</button>
@@ -567,6 +626,7 @@ export default function App() {
                         setActionError(result.error);
                         return;
                       }
+                      setActionError("");
                       api("/api/users/me/listings").then(setMyListings);
                     }}>Pažymėti „Parduota“</button>
                   )}
@@ -588,7 +648,9 @@ export default function App() {
                     openListing(f.listing._id);
                   }}>Peržiūrėti</button>
                   <button className="danger" onClick={async () => {
-                    await api(`/api/favorites/${f.listing._id}`, { method: "DELETE" });
+                    const r = await api(`/api/favorites/${f.listing._id}`, { method: "DELETE" });
+                    if (r.error) { setActionError(r.error); return; }
+                    setActionError("");
                     api("/api/favorites").then(setFavorites);
                   }}>Pašalinti</button>
                 </div>
@@ -644,17 +706,21 @@ export default function App() {
                 {r.status === "open" && (
                   <div className="row">
                     <button className="danger" onClick={async () => {
-                      await api(`/api/admin/reports/${r._id}/resolve`, {
+                      const resData = await api(`/api/admin/reports/${r._id}/resolve`, {
                         method: "POST",
                         body: JSON.stringify({ decision: "listing_hidden", adminNote: "Patvirtinta" })
                       });
+                      if (resData.error) { setActionError(resData.error); return; }
+                      setActionError("");
                       api("/api/admin/reports").then(setReports);
                     }}>Slėpti skelbimą</button>
                     <button className="secondary" onClick={async () => {
-                      await api(`/api/admin/reports/${r._id}/resolve`, {
+                      const resData = await api(`/api/admin/reports/${r._id}/resolve`, {
                         method: "POST",
                         body: JSON.stringify({ decision: "no_action", adminNote: "Atmesta" })
                       });
+                      if (resData.error) { setActionError(resData.error); return; }
+                      setActionError("");
                       api("/api/admin/reports").then(setReports);
                     }}>Atmesti skundą</button>
                   </div>

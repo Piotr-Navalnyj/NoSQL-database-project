@@ -8,10 +8,14 @@ import {
   redis,
   elastic,
   initConnections,
-  syncListingToElastic,
-  cached,
-  invalidateCache
+  syncListingToElastic
 } from "./db.js";
+import {
+  cacheKeys,
+  cached,
+  invalidateCache,
+  withLock
+} from "./redis-helpers.js";
 
 const app = express();
 app.use(cors());
@@ -19,9 +23,17 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 const DAY = 24 * 60 * 60 * 1000;
+const LISTING_DAYS = 30;
+const MAX_RENEWALS = 5;
 const oid = (id) => new ObjectId(id);
 
-// Sesijos nuskaitymas iš Redis (x-session-token arba x-user-id vystymui)
+function hasCapability(user, cap) {
+  if (!user) return false;
+  if (Array.isArray(user.capabilities)) return user.capabilities.includes(cap);
+  return user.role === cap;
+}
+
+// Sesijos nuskaitymas iš Redis (x-session-token arba x-user-id testavimui)
 async function attachUser(req, _res, next) {
   try {
     const token = req.headers["x-session-token"];
@@ -46,8 +58,15 @@ function requireAuth(req, res, next) {
   next();
 }
 
+function requireSeller(req, res, next) {
+  if (!hasCapability(req.currentUser, "seller") && !hasCapability(req.currentUser, "admin")) {
+    return res.status(403).json({ error: "Reikalingos pardavėjo teisės" });
+  }
+  next();
+}
+
 function requireAdmin(req, res, next) {
-  if (!req.currentUser || req.currentUser.role !== "admin") {
+  if (!hasCapability(req.currentUser, "admin")) {
     return res.status(403).json({ error: "Reikalingos administratoriaus teisės" });
   }
   next();
@@ -69,34 +88,61 @@ app.get("/api/users", async (_req, res) => {
 
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const { firstName, lastName, email, password, phone, city, role = "seller", sellerType = "private", companyName } = req.body;
+    const {
+      firstName,
+      lastName,
+      email,
+      password,
+      phone,
+      city,
+      capabilities,
+      role,
+      sellerType = "private",
+      companyName
+    } = req.body;
+
+    const resolvedCaps = Array.isArray(capabilities) && capabilities.length
+      ? [...new Set(capabilities)]
+      : role
+        ? [role]
+        : ["buyer", "seller"];
+
     const passwordHash = await bcrypt.hash(password || "Slaptazodis123", 10);
+    const hasSeller = resolvedCaps.includes("seller");
+
     const doc = {
       firstName,
       lastName,
-      email: email.toLowerCase(),
+      email: (email || "").toLowerCase(),
       passwordHash,
-      phone,
-      city,
-      role,
-      ...(role === "seller" ? { sellerType, ...(companyName ? { companyName } : {}) } : {}),
+      ...(phone ? { phone } : {}),
+      ...(city ? { city } : {}),
+      capabilities: resolvedCaps,
+      ...(hasSeller ? { sellerType, ...(sellerType === "company" && companyName ? { companyName } : {}) } : {}),
       status: "active",
       ratingAvg: 0,
       ratingCount: 0,
       createdAt: new Date()
     };
+
     const r = await db.collection("users").insertOne(doc);
-    res.status(201).json({ _id: r.insertedId, ...doc, passwordHash: undefined });
+    const { passwordHash: _ignored, ...safeUser } = doc;
+    res.status(201).json({ _id: r.insertedId, ...safeUser });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 
 app.post("/api/auth/login", async (req, res) => {
-  const { email } = req.body;
+  const { email, password } = req.body;
   const user = await db.collection("users").findOne({ email: (email || "").toLowerCase() });
   if (!user) return res.status(404).json({ error: "Vartotojas nerastas" });
   if (user.status === "blocked") return res.status(403).json({ error: "Vartotojas užblokuotas" });
+
+  if (password && user.passwordHash?.startsWith("$2")) {
+    const valid = await bcrypt.compare(password, user.passwordHash);
+    if (!valid) return res.status(401).json({ error: "Neteisingas slaptažodis" });
+  }
 
   await db.collection("users").updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
   const token = uuidv4();
@@ -112,7 +158,7 @@ app.post("/api/auth/logout", async (req, res) => {
   res.json({ ok: true });
 });
 
-// ================= FR4: Paieška per Elasticsearch + filtrai =================
+// ================= FR4: Paieška per Elasticsearch + filtrai (su Redis cache) =================
 app.get("/api/listings", async (req, res) => {
   try {
     const {
@@ -123,7 +169,7 @@ app.get("/api/listings", async (req, res) => {
 
     const p = Math.max(1, parseInt(page, 10) || 1);
     const size = Math.min(50, Math.max(1, parseInt(pageSize, 10) || 9));
-    const cacheKey = `search:${JSON.stringify(req.query)}`;
+    const cacheKey = cacheKeys.search(req.query);
 
     const result = await cached(cacheKey, 20, async () => {
       const must = [];
@@ -202,7 +248,6 @@ app.get("/api/listings/:id", async (req, res) => {
     const listing = await db.collection("listings").findOne({ _id: id });
     if (!listing) return res.status(404).json({ error: "Skelbimas nerastas" });
 
-    // FR14: peržiūros registravimas (jei ne savininkas)
     if (!req.currentUser || !listing.sellerId.equals(req.currentUser._id)) {
       await db.collection("listings").updateOne({ _id: id }, { $inc: { viewsCount: 1 } });
       await db.collection("events").insertOne({
@@ -228,7 +273,7 @@ app.get("/api/listings/:id", async (req, res) => {
   }
 });
 
-app.post("/api/listings", requireAuth, async (req, res) => {
+app.post("/api/listings", requireAuth, requireSeller, async (req, res) => {
   try {
     const d = req.body;
     const now = new Date();
@@ -255,7 +300,7 @@ app.post("/api/listings", requireAuth, async (req, res) => {
       status: "active",
       createdAt: now,
       updatedAt: now,
-      expiresAt: new Date(now.getTime() + 30 * DAY),
+      expiresAt: new Date(now.getTime() + LISTING_DAYS * DAY),
       renewedCount: 0,
       viewsCount: 0,
       favoritesCount: 0,
@@ -265,77 +310,156 @@ app.post("/api/listings", requireAuth, async (req, res) => {
     const r = await db.collection("listings").insertOne(doc);
     const created = { _id: r.insertedId, ...doc };
     await syncListingToElastic(created);
-    await invalidateCache(["search:", "analytics:"]);
+    await invalidateCache(["search:", "analytics:", cacheKeys.seller(req.currentUser._id)]);
     res.status(201).json(created);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 
-// FR3 + FR17: Redagavimas ir kainos istorija
+// FR3 + FR17: Redagavimas ir kainos istorija (su Redis užraktu)
 app.patch("/api/listings/:id", requireAuth, async (req, res) => {
+  try {
+    const id = oid(req.params.id);
+    const updated = await withLock(`listing:${id}`, 5000, async () => {
+      const existing = await db.collection("listings").findOne({ _id: id });
+      if (!existing) {
+        const err = new Error("Skelbimas nerastas");
+        err.statusCode = 404;
+        throw err;
+      }
+      if (!existing.sellerId.equals(req.currentUser._id) && !hasCapability(req.currentUser, "admin")) {
+        const err = new Error("Neturite teisių redaguoti");
+        err.statusCode = 403;
+        throw err;
+      }
+
+      const now = new Date();
+      const updates = { updatedAt: now };
+      for (const k of ["title", "year", "mileage", "fuel", "gearbox", "bodyType", "description", "color"]) {
+        if (req.body[k] !== undefined) updates[k] = req.body[k];
+      }
+      const pushOps = {};
+      if (req.body.price !== undefined && Number(req.body.price) !== existing.price) {
+        const newPrice = Number(req.body.price);
+        updates.price = newPrice;
+        pushOps.priceHistory = { price: newPrice, changedAt: now };
+      }
+
+      const updateDoc = { $set: updates };
+      if (Object.keys(pushOps).length) updateDoc.$push = pushOps;
+
+      await db.collection("listings").updateOne({ _id: id }, updateDoc);
+      const fresh = await db.collection("listings").findOne({ _id: id });
+      await syncListingToElastic(fresh);
+      await invalidateCache([
+        "search:",
+        "analytics:",
+        cacheKeys.similar(id),
+        cacheKeys.seller(existing.sellerId)
+      ]);
+      return fresh;
+    });
+
+    res.json(updated);
+  } catch (e) {
+    res.status(e.statusCode || 400).json({ error: e.message });
+  }
+});
+
+// FR3: Pažymėti parduota (su Redis užraktu)
+app.post("/api/listings/:id/sold", requireAuth, async (req, res) => {
+  try {
+    const id = oid(req.params.id);
+    const updated = await withLock(`listing:${id}`, 5000, async () => {
+      const existing = await db.collection("listings").findOne({ _id: id, sellerId: req.currentUser._id });
+      if (!existing) {
+        const err = new Error("Skelbimas nerastas");
+        err.statusCode = 404;
+        throw err;
+      }
+      const now = new Date();
+      await db.collection("listings").updateOne(
+        { _id: id },
+        { $set: { status: "sold", soldAt: now, updatedAt: now } }
+      );
+      const fresh = await db.collection("listings").findOne({ _id: id });
+      await syncListingToElastic(fresh);
+      await invalidateCache(["search:", "analytics:", cacheKeys.similar(id), cacheKeys.seller(existing.sellerId)]);
+      return fresh;
+    });
+
+    res.json(updated);
+  } catch (e) {
+    res.status(e.statusCode || 400).json({ error: e.message });
+  }
+});
+
+// FR3: Minkštas skelbimo pašalinimas (status: "removed")
+app.delete("/api/listings/:id", requireAuth, async (req, res) => {
   try {
     const id = oid(req.params.id);
     const existing = await db.collection("listings").findOne({ _id: id });
     if (!existing) return res.status(404).json({ error: "Skelbimas nerastas" });
-    if (!existing.sellerId.equals(req.currentUser._id) && req.currentUser.role !== "admin") {
-      return res.status(403).json({ error: "Neturite teisių redaguoti" });
+    if (!existing.sellerId.equals(req.currentUser._id) && !hasCapability(req.currentUser, "admin")) {
+      return res.status(403).json({ error: "Neturite teisių pašalinti" });
     }
 
     const now = new Date();
-    const updates = { updatedAt: now };
-    for (const k of ["title", "year", "mileage", "fuel", "gearbox", "bodyType", "description"]) {
-      if (req.body[k] !== undefined) updates[k] = req.body[k];
-    }
-    const pushOps = {};
-    if (req.body.price !== undefined && Number(req.body.price) !== existing.price) {
-      const newPrice = Number(req.body.price);
-      updates.price = newPrice;
-      pushOps.priceHistory = { price: newPrice, changedAt: now };
-    }
-
-    const updateDoc = { $set: updates };
-    if (Object.keys(pushOps).length) updateDoc.$push = pushOps;
-
-    await db.collection("listings").updateOne({ _id: id }, updateDoc);
+    await db.collection("listings").updateOne(
+      { _id: id },
+      { $set: { status: "removed", removedAt: now, updatedAt: now } }
+    );
     const updated = await db.collection("listings").findOne({ _id: id });
     await syncListingToElastic(updated);
-    await invalidateCache(["search:", "analytics:", `similar:${id}`]);
-    res.json(updated);
+    await invalidateCache(["search:", "analytics:", cacheKeys.similar(id), cacheKeys.seller(existing.sellerId)]);
+    res.json({ ok: true, listing: updated });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 
-// FR3: Pažymėti parduota
-app.post("/api/listings/:id/sold", requireAuth, async (req, res) => {
-  const id = oid(req.params.id);
-  const now = new Date();
-  await db.collection("listings").updateOne(
-    { _id: id, sellerId: req.currentUser._id },
-    { $set: { status: "sold", soldAt: now, updatedAt: now } }
-  );
-  const updated = await db.collection("listings").findOne({ _id: id });
-  await syncListingToElastic(updated);
-  await invalidateCache(["search:", "analytics:"]);
-  res.json(updated);
-});
-
-// FR13: Pratęsti galiojimą 30 d.
+// FR13: Pratęsti galiojimą 30 d. (su Redis užraktu nuo dvigubo pratęsimo)
 app.post("/api/listings/:id/renew", requireAuth, async (req, res) => {
-  const id = oid(req.params.id);
-  const l = await db.collection("listings").findOne({ _id: id, sellerId: req.currentUser._id });
-  if (!l) return res.status(404).json({ error: "Skelbimas nerastas" });
-  const now = new Date();
-  const base = l.expiresAt > now ? l.expiresAt : now;
-  await db.collection("listings").updateOne(
-    { _id: id },
-    { $set: { status: "active", expiresAt: new Date(base.getTime() + 30 * DAY), updatedAt: now }, $inc: { renewedCount: 1 } }
-  );
-  const updated = await db.collection("listings").findOne({ _id: id });
-  await syncListingToElastic(updated);
-  await invalidateCache(["search:"]);
-  res.json(updated);
+  try {
+    const id = oid(req.params.id);
+    const updated = await withLock(`listing:${id}`, 5000, async () => {
+      const l = await db.collection("listings").findOne({ _id: id, sellerId: req.currentUser._id });
+      if (!l) {
+        const err = new Error("Skelbimas nerastas");
+        err.statusCode = 404;
+        throw err;
+      }
+      if (!["active", "expired"].includes(l.status)) {
+        const err = new Error("Šio skelbimo pratęsti negalima");
+        err.statusCode = 400;
+        throw err;
+      }
+      if ((l.renewedCount || 0) >= MAX_RENEWALS) {
+        const err = new Error("Pasiektas pratęsimų limitas");
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const now = new Date();
+      const base = l.expiresAt > now ? l.expiresAt : now;
+      await db.collection("listings").updateOne(
+        { _id: id },
+        {
+          $set: { status: "active", expiresAt: new Date(base.getTime() + LISTING_DAYS * DAY), updatedAt: now },
+          $inc: { renewedCount: 1 }
+        }
+      );
+      const fresh = await db.collection("listings").findOne({ _id: id });
+      await syncListingToElastic(fresh);
+      await invalidateCache(["search:", cacheKeys.seller(l.sellerId)]);
+      return fresh;
+    });
+
+    res.json(updated);
+  } catch (e) {
+    res.status(e.statusCode || 400).json({ error: e.message });
+  }
 });
 
 // FR14: Telefono numerio paspaudimas
@@ -359,7 +483,7 @@ app.post("/api/listings/:id/phone-click", async (req, res) => {
 // FR16: Panašūs skelbimai (su Redis cache)
 app.get("/api/listings/:id/similar", async (req, res) => {
   const id = oid(req.params.id);
-  const result = await cached(`similar:${id}`, 60, async () => {
+  const result = await cached(cacheKeys.similar(id), 60, async () => {
     const b = await db.collection("listings").findOne({ _id: id });
     if (!b) return [];
     return db.collection("listings").aggregate([
@@ -407,6 +531,15 @@ app.post("/api/favorites/:listingId", requireAuth, async (req, res) => {
   try {
     await db.collection("favorites").insertOne({ userId: req.currentUser._id, listingId, createdAt: new Date() });
     await db.collection("listings").updateOne({ _id: listingId }, { $inc: { favoritesCount: 1 } });
+    await db.collection("events").insertOne({
+      eventType: "favorite_add",
+      listingId,
+      sellerId: l.sellerId,
+      userId: req.currentUser._id,
+      make: l.make,
+      model: l.model,
+      createdAt: new Date()
+    });
     res.status(201).json({ ok: true });
   } catch (e) {
     if (e.code === 11000) return res.status(409).json({ error: "Jau pridėta į mėgstamiausius" });
@@ -434,7 +567,15 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
 });
 
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
-  const msgs = await db.collection("messages").find({ conversationId: oid(req.params.id) }).sort({ createdAt: 1 }).toArray();
+  const convId = oid(req.params.id);
+  const conv = await db.collection("conversations").findOne({ _id: convId });
+  if (!conv) return res.status(404).json({ error: "Pokalbis nerastas" });
+  const uid = req.currentUser._id;
+  if (!conv.buyerId.equals(uid) && !conv.sellerId.equals(uid)) {
+    return res.status(403).json({ error: "Neturite prieigos prie šio pokalbio" });
+  }
+
+  const msgs = await db.collection("messages").find({ conversationId: convId }).sort({ createdAt: 1 }).toArray();
   res.json(msgs);
 });
 
@@ -462,23 +603,39 @@ app.post("/api/listings/:id/messages", requireAuth, async (req, res) => {
     { _id: conv._id },
     { $set: { lastMessageAt: now, lastMessageText: req.body.text.slice(0, 100), lastSenderId: buyerId } }
   );
+  await db.collection("events").insertOne({
+    eventType: "message_sent",
+    listingId,
+    sellerId: l.sellerId,
+    userId: buyerId,
+    make: l.make,
+    model: l.model,
+    createdAt: now
+  });
   res.status(201).json({ conversationId: conv._id });
 });
 
 // ================= FR7 & FR15: Pardavėjo profilis ir atsiliepimai =================
 app.get("/api/sellers/:id", async (req, res) => {
   const sellerId = oid(req.params.id);
-  const seller = await db.collection("users").findOne({ _id: sellerId }, { projection: { passwordHash: 0 } });
-  if (!seller) return res.status(404).json({ error: "Pardavėjas nerastas" });
+  const result = await cached(cacheKeys.seller(sellerId), 45, async () => {
+    const seller = await db.collection("users").findOne({ _id: sellerId }, { projection: { passwordHash: 0 } });
+    if (!seller) return null;
 
-  const listings = await db.collection("listings").find({ sellerId, status: "active" }).sort({ createdAt: -1 }).toArray();
-  const reviews = await db.collection("reviews").find({ sellerId }).sort({ createdAt: -1 }).toArray();
-  res.json({ seller, listings, reviews });
+    const listings = await db.collection("listings").find({ sellerId, status: "active" }).sort({ createdAt: -1 }).toArray();
+    const reviews = await db.collection("reviews").find({ sellerId }).sort({ createdAt: -1 }).toArray();
+    return { seller, listings, reviews };
+  });
+
+  if (!result.data) return res.status(404).json({ error: "Pardavėjas nerastas" });
+  res.json({ cache: result.source, ...result.data });
 });
 
 app.post("/api/sellers/:id/reviews", requireAuth, async (req, res) => {
   const sellerId = oid(req.params.id);
   const authorId = req.currentUser._id;
+  if (sellerId.equals(authorId)) return res.status(400).json({ error: "Negalima vertinti savęs" });
+
   const conv = await db.collection("conversations").findOne({ buyerId: authorId, sellerId });
   if (!conv) return res.status(403).json({ error: "Atsiliepimą gali palikti tik pirkėjas, rašęs pardavėjui" });
 
@@ -501,6 +658,7 @@ app.post("/api/sellers/:id/reviews", requireAuth, async (req, res) => {
         { $set: { ratingAvg: Math.round(agg[0].avg * 100) / 100, ratingCount: agg[0].count } }
       );
     }
+    await invalidateCache([cacheKeys.seller(sellerId)]);
     res.status(201).json({ ok: true });
   } catch (e) {
     if (e.code === 11000) return res.status(409).json({ error: "Jau įvertinote šį pardavėją" });
@@ -533,9 +691,18 @@ app.get("/api/notifications", requireAuth, async (req, res) => {
   res.json(items);
 });
 
+app.patch("/api/notifications/:id/read", requireAuth, async (req, res) => {
+  const id = oid(req.params.id);
+  await db.collection("notifications").updateOne(
+    { _id: id, userId: req.currentUser._id },
+    { $set: { isRead: true } }
+  );
+  res.json({ ok: true });
+});
+
 // ================= FR10: Analitika (su Redis cache) =================
 app.get("/api/analytics/overview", async (_req, res) => {
-  const result = await cached("analytics:overview", 30, async () => {
+  const result = await cached(cacheKeys.analyticsOverview(), 30, async () => {
     const topMakes = await db.collection("events").aggregate([
       { $match: { eventType: { $in: ["view", "phone_click"] } } },
       {
@@ -627,12 +794,13 @@ app.post("/api/admin/reports/:id/resolve", requireAdmin, async (req, res) => {
     );
     const updated = await db.collection("listings").findOne({ _id: r.listingId });
     await syncListingToElastic(updated);
+    if (updated?.sellerId) await invalidateCache([cacheKeys.seller(updated.sellerId)]);
   }
   await db.collection("reports").updateOne(
     { _id: id },
     { $set: { status: "resolved", decision, adminNote, handledBy: req.currentUser._id, resolvedAt: now } }
   );
-  await invalidateCache(["search:", "analytics:"]);
+  await invalidateCache(["search:", "analytics:", cacheKeys.similar(r.listingId)]);
   res.json({ ok: true });
 });
 
