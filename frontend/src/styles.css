@@ -126,3 +126,22 @@ button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+button.favorite-btn--active {
+  background: #ecc94b;
+  color: #1a202c;
+  border: 1px solid #d69e2e;
+}
+
+button.favorite-btn--active:hover {
+  background: #d69e2e;
+  color: #1a202c;
+}
+
+button.favorite-btn--active,
+.favorite-btn--active {
+  background-color: #facc15;
+  border-color: #eab308;
+  color: #111827;
+  font-weight: 600;
+}

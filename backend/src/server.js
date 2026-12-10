@@ -19,7 +19,7 @@ import {
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "15mb" }));
 
 const PORT = process.env.PORT || 3000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -46,6 +46,145 @@ function hasCapability(user, cap) {
   if (!user) return false;
   if (Array.isArray(user.capabilities)) return user.capabilities.includes(cap);
   return user.role === cap;
+}
+
+function parseValidRating(rawRating) {
+  const num = Number(rawRating);
+  if (!Number.isInteger(num) || num < 1 || num > 5) {
+    return null;
+  }
+  return num;
+}
+
+async function recalculateSellerRating(sellerId) {
+  const agg = await db.collection("reviews").aggregate([
+    { $match: { sellerId } },
+    { $group: { _id: "$sellerId", avg: { $avg: "$rating" }, count: { $sum: 1 } } }
+  ]).toArray();
+
+  const ratingAvg = agg[0] ? Math.round(agg[0].avg * 100) / 100 : 0;
+  const ratingCount = agg[0] ? agg[0].count : 0;
+
+  await db.collection("users").updateOne(
+    { _id: sellerId },
+    { $set: { ratingAvg, ratingCount } }
+  );
+
+  return { ratingAvg, ratingCount };
+}
+
+async function createSellerReview({ sellerId, authorId, rating, text, listingId = null }) {
+  const validRating = parseValidRating(rating);
+  if (!validRating) {
+    const err = new Error("Įvertinimas turi būti sveikas skaičius nuo 1 iki 5");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (sellerId.equals(authorId)) {
+    const err = new Error("Negalima vertinti savęs");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const seller = await db.collection("users").findOne({ _id: sellerId }, { projection: { _id: 1 } });
+  if (!seller) {
+    const err = new Error("Pardavėjas nerastas");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const author = await db.collection("users").findOne(
+    { _id: authorId },
+    { projection: { firstName: 1, lastName: 1 } }
+  );
+
+  const doc = {
+    sellerId,
+    authorId,
+    authorName: author ? `${author.firstName || ""} ${author.lastName || ""}`.trim() : "",
+    ...(listingId ? { listingId } : {}),
+    rating: validRating,
+    text: String(text || "").trim().slice(0, 2000),
+    createdAt: new Date()
+  };
+
+  await db.collection("reviews").insertOne(doc);
+  const stats = await recalculateSellerRating(sellerId);
+  await invalidateCache([cacheKeys.seller(sellerId), "analytics:"]);
+  return { review: doc, ...stats };
+}
+
+async function getReviewsForSeller(sellerId) {
+  return db.collection("reviews").aggregate([
+    { $match: { sellerId } },
+    { $sort: { createdAt: -1 } },
+    { $lookup: { from: "users", localField: "authorId", foreignField: "_id", as: "authorDoc" } },
+    { $unwind: { path: "$authorDoc", preserveNullAndEmptyArrays: true } },
+    {
+      $addFields: {
+        authorName: {
+          $cond: [
+            { $gt: [{ $strLenCP: { $trim: { input: { $ifNull: ["$authorName", ""] } } } }, 0] },
+            "$authorName",
+            {
+              $trim: {
+                input: {
+                  $concat: [
+                    { $ifNull: ["$authorDoc.firstName", ""] },
+                    " ",
+                    { $ifNull: ["$authorDoc.lastName", ""] }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    { $project: { authorDoc: 0 } }
+  ]).toArray();
+}
+
+function normalizeImagesInput(rawImages, fallbackTitle = "Automobilis") {
+  const list = Array.isArray(rawImages) && rawImages.length
+    ? rawImages
+    : [`https://placehold.co/800x500?text=${encodeURIComponent(fallbackTitle || "Automobilis")}`];
+
+  const normalized = list
+    .map((item, idx) => {
+      if (typeof item === "string") {
+        const url = item.trim();
+        return url ? { url, isMain: idx === 0, order: idx } : null;
+      }
+      if (item && typeof item === "object") {
+        const url = typeof item.url === "string" ? item.url.trim() : "";
+        if (!url) return null;
+        return {
+          url,
+          isMain: Boolean(item.isMain),
+          order: typeof item.order === "number" ? item.order : idx
+        };
+      }
+      return null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.order - b.order);
+
+  if (!normalized.length) {
+    return [{
+      url: `https://placehold.co/800x500?text=${encodeURIComponent(fallbackTitle || "Automobilis")}`,
+      isMain: true,
+      order: 0
+    }];
+  }
+
+  const hasExplicitMain = normalized.some((img) => img.isMain);
+  return normalized.map((img, i) => ({
+    url: img.url,
+    isMain: hasExplicitMain ? img.isMain : i === 0,
+    order: i
+  }));
 }
 
 async function attachUser(req, _res, next) {
@@ -207,13 +346,13 @@ app.get("/api/listings", async (req, res) => {
       if (bodyType) filter.push({ terms: { bodyType: Array.isArray(bodyType) ? bodyType : String(bodyType).split(",") } });
       if (city) filter.push({ term: { city } });
 
-      if (priceMin !== undefined && priceMin !== "" || priceMax !== undefined && priceMax !== "") {
+      if ((priceMin !== undefined && priceMin !== "") || (priceMax !== undefined && priceMax !== "")) {
         const range = {};
         if (priceMin !== undefined && priceMin !== "") range.gte = Number(priceMin);
         if (priceMax !== undefined && priceMax !== "") range.lte = Number(priceMax);
         filter.push({ range: { price: range } });
       }
-      if (yearMin !== undefined && yearMin !== "" || yearMax !== undefined && yearMax !== "") {
+      if ((yearMin !== undefined && yearMin !== "") || (yearMax !== undefined && yearMax !== "")) {
         const range = {};
         if (yearMin !== undefined && yearMin !== "") range.gte = Number(yearMin);
         if (yearMax !== undefined && yearMax !== "") range.lte = Number(yearMax);
@@ -253,7 +392,16 @@ app.get("/api/listings", async (req, res) => {
       return { total, page: p, pageSize: size, pages: Math.ceil(total / size), items: ordered };
     });
 
-    res.json({ cache: result.source, ...result.data });
+    let favoriteIds = [];
+    if (req.currentUser?._id) {
+      const favDocs = await db
+        .collection("favorites")
+        .find({ userId: req.currentUser._id }, { projection: { listingId: 1 } })
+        .toArray();
+      favoriteIds = favDocs.map((f) => f.listingId.toString());
+    }
+
+    res.json({ cache: result.source, favoriteIds, ...result.data });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -291,10 +439,53 @@ app.get("/api/listings/:id", async (req, res) => {
       { _id: listing.sellerId },
       { projection: { passwordHash: 0 } }
     );
+    const reviews = await getReviewsForSeller(listing.sellerId);
 
-    res.json({ listing, seller });
+    res.json({ listing, seller, reviews });
   } catch (e) {
     res.status(400).json({ error: e.message });
+  }
+});
+
+app.get("/api/listings/:id/reviews", async (req, res) => {
+  try {
+    const id = oid(req.params.id);
+    const listing = await db.collection("listings").findOne({ _id: id });
+    if (!listing) return res.status(404).json({ error: "Skelbimas nerastas" });
+    const seller = await db.collection("users").findOne(
+      { _id: listing.sellerId },
+      { projection: { passwordHash: 0 } }
+    );
+    const reviews = await getReviewsForSeller(listing.sellerId);
+    res.json({
+      sellerId: listing.sellerId,
+      ratingAvg: seller?.ratingAvg ?? 0,
+      ratingCount: seller?.ratingCount ?? reviews.length,
+      reviews
+    });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post("/api/listings/:id/reviews", requireAuth, async (req, res) => {
+  try {
+    const listingId = oid(req.params.id);
+    const listing = await db.collection("listings").findOne({ _id: listingId });
+    if (!listing) return res.status(404).json({ error: "Skelbimas nerastas" });
+
+    const result = await createSellerReview({
+      sellerId: listing.sellerId,
+      authorId: req.currentUser._id,
+      rating: req.body.rating,
+      text: req.body.text,
+      listingId
+    });
+
+    res.status(201).json({ ok: true, ...result });
+  } catch (e) {
+    if (e.code === 11000) return res.status(409).json({ error: "Jau įvertinote šį pardavėją" });
+    res.status(e.statusCode || 400).json({ error: e.message });
   }
 });
 
@@ -303,9 +494,11 @@ app.post("/api/listings", requireAuth, requireSeller, async (req, res) => {
     const d = req.body;
     const now = new Date();
     const numericPrice = Number(d.price);
+    const title = (d.title || "").trim() || `${d.make} ${d.model}`;
+
     const doc = {
       sellerId: req.currentUser._id,
-      title: d.title || `${d.make} ${d.model}`,
+      title,
       make: d.make,
       model: d.model,
       year: Number(d.year),
@@ -315,13 +508,16 @@ app.post("/api/listings", requireAuth, requireSeller, async (req, res) => {
       fuel: d.fuel,
       gearbox: d.gearbox,
       bodyType: d.bodyType,
+      ...(d.drivetrain ? { drivetrain: d.drivetrain } : {}),
+      ...(d.powerKw !== undefined && d.powerKw !== "" ? { powerKw: Number(d.powerKw) } : {}),
+      ...(d.engineVolumeL !== undefined && d.engineVolumeL !== "" ? { engineVolumeL: Number(d.engineVolumeL) } : {}),
+      ...(d.condition ? { condition: d.condition } : {}),
       color: d.color || "Juoda",
+      ...(d.vin ? { vin: String(d.vin).trim() } : {}),
+      ...(d.firstRegCountry ? { firstRegCountry: String(d.firstRegCountry).trim() } : {}),
+      ...(d.motUntil ? { motUntil: new Date(d.motUntil) } : {}),
       description: d.description || "",
-      images: (d.images?.length ? d.images : ["https://placehold.co/800x500?text=Automobilis"]).map((url, i) => ({
-        url,
-        isMain: i === 0,
-        order: i
-      })),
+      images: normalizeImagesInput(d.images, title),
       location: { city: d.city || req.currentUser.city || "Vilnius" },
       status: "active",
       createdAt: now,
@@ -361,12 +557,29 @@ app.patch("/api/listings/:id", requireAuth, async (req, res) => {
 
       const now = new Date();
       const updates = { updatedAt: now };
-      for (const k of ["title", "fuel", "gearbox", "bodyType", "description", "color"]) {
+      for (const k of ["title", "make", "model", "fuel", "gearbox", "bodyType", "drivetrain", "condition", "description", "color"]) {
         if (req.body[k] !== undefined) updates[k] = req.body[k];
       }
-      if (req.body.year !== undefined) updates.year = Number(req.body.year);
-      if (req.body.mileage !== undefined) updates.mileage = Number(req.body.mileage);
-      if (req.body.city !== undefined) updates.location = { city: req.body.city };
+      if (req.body.year !== undefined && req.body.year !== "") updates.year = Number(req.body.year);
+      if (req.body.mileage !== undefined && req.body.mileage !== "") updates.mileage = Number(req.body.mileage);
+      if (req.body.powerKw !== undefined) {
+        updates.powerKw = req.body.powerKw === "" ? null : Number(req.body.powerKw);
+      }
+      if (req.body.engineVolumeL !== undefined) {
+        updates.engineVolumeL = req.body.engineVolumeL === "" ? null : Number(req.body.engineVolumeL);
+      }
+      if (req.body.vin !== undefined) updates.vin = String(req.body.vin).trim();
+      if (req.body.firstRegCountry !== undefined) updates.firstRegCountry = String(req.body.firstRegCountry).trim();
+      if (req.body.motUntil !== undefined) {
+        updates.motUntil = req.body.motUntil ? new Date(req.body.motUntil) : null;
+      }
+      if (req.body.city !== undefined) {
+        updates.location = { ...(existing.location || {}), city: req.body.city };
+      }
+      if (req.body.images !== undefined) {
+        const effectiveTitle = updates.title || existing.title || `${updates.make || existing.make} ${updates.model || existing.model}`;
+        updates.images = normalizeImagesInput(req.body.images, effectiveTitle);
+      }
 
       const pushOps = {};
       if (req.body.price !== undefined && Number(req.body.price) !== existing.price) {
@@ -573,7 +786,12 @@ app.post("/api/favorites/:listingId", requireAuth, async (req, res) => {
     });
     res.status(201).json({ ok: true });
   } catch (e) {
-    if (e.code === 11000) return res.status(409).json({ error: "Jau pridėta į mėgstamiausius" });
+    if (e.code === 11000) {
+      return res.status(409).json({
+        error: "Jau pridėta į mėgstamiausius",
+        alreadyFavorited: true
+      });
+    }
     res.status(400).json({ error: e.message });
   }
 });
@@ -595,7 +813,26 @@ app.get("/api/conversations", requireAuth, async (req, res) => {
     { $match: { $or: [{ buyerId: uid }, { sellerId: uid }] } },
     { $sort: { lastMessageAt: -1 } },
     { $lookup: { from: "listings", localField: "listingId", foreignField: "_id", as: "listing" } },
-    { $unwind: "$listing" }
+    { $unwind: "$listing" },
+    { $lookup: { from: "users", localField: "buyerId", foreignField: "_id", as: "buyerDoc" } },
+    { $unwind: { path: "$buyerDoc", preserveNullAndEmptyArrays: true } },
+    { $lookup: { from: "users", localField: "sellerId", foreignField: "_id", as: "sellerDoc" } },
+    { $unwind: { path: "$sellerDoc", preserveNullAndEmptyArrays: true } },
+    {
+      $addFields: {
+        buyer: {
+          _id: "$buyerDoc._id",
+          firstName: "$buyerDoc.firstName",
+          lastName: "$buyerDoc.lastName"
+        },
+        seller: {
+          _id: "$sellerDoc._id",
+          firstName: "$sellerDoc.firstName",
+          lastName: "$sellerDoc.lastName"
+        }
+      }
+    },
+    { $project: { buyerDoc: 0, sellerDoc: 0 } }
   ]).toArray();
   res.json(list);
 });
@@ -617,10 +854,56 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
   }
 });
 
+app.post("/api/conversations/:id/messages", requireAuth, async (req, res) => {
+  try {
+    const convId = oid(req.params.id);
+    const uid = req.currentUser._id;
+    const text = String(req.body.text || "").trim();
+    if (!text) return res.status(400).json({ error: "Žinutės tekstas negali būti tuščias" });
+
+    const conv = await db.collection("conversations").findOne({ _id: convId });
+    if (!conv) return res.status(404).json({ error: "Pokalbis nerastas" });
+    if (!conv.buyerId.equals(uid) && !conv.sellerId.equals(uid)) {
+      return res.status(403).json({ error: "Neturite prieigos prie šio pokalbio" });
+    }
+
+    const now = new Date();
+    const msgDoc = {
+      conversationId: conv._id,
+      senderId: uid,
+      text,
+      createdAt: now
+    };
+    const r = await db.collection("messages").insertOne(msgDoc);
+    await db.collection("conversations").updateOne(
+      { _id: conv._id },
+      { $set: { lastMessageAt: now, lastMessageText: text.slice(0, 100), lastSenderId: uid } }
+    );
+
+    const listing = await db.collection("listings").findOne({ _id: conv.listingId });
+    await db.collection("events").insertOne({
+      eventType: "message_sent",
+      listingId: conv.listingId,
+      sellerId: conv.sellerId,
+      userId: uid,
+      ...(listing?.make ? { make: listing.make } : {}),
+      ...(listing?.model ? { model: listing.model } : {}),
+      createdAt: now
+    });
+
+    res.status(201).json({ _id: r.insertedId, ...msgDoc });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
 app.post("/api/listings/:id/messages", requireAuth, async (req, res) => {
   try {
     const listingId = oid(req.params.id);
     const buyerId = req.currentUser._id;
+    const text = String(req.body.text || "").trim();
+    if (!text) return res.status(400).json({ error: "Žinutės tekstas negali būti tuščias" });
+
     const l = await db.collection("listings").findOne({ _id: listingId });
     if (!l) return res.status(404).json({ error: "Skelbimas nerastas" });
     if (l.sellerId.equals(buyerId)) return res.status(400).json({ error: "Negalima rašyti sau" });
@@ -635,12 +918,12 @@ app.post("/api/listings/:id/messages", requireAuth, async (req, res) => {
     await db.collection("messages").insertOne({
       conversationId: conv._id,
       senderId: buyerId,
-      text: req.body.text,
+      text,
       createdAt: now
     });
     await db.collection("conversations").updateOne(
       { _id: conv._id },
-      { $set: { lastMessageAt: now, lastMessageText: req.body.text.slice(0, 100), lastSenderId: buyerId } }
+      { $set: { lastMessageAt: now, lastMessageText: text.slice(0, 100), lastSenderId: buyerId } }
     );
     await db.collection("events").insertOne({
       eventType: "message_sent",
@@ -665,7 +948,7 @@ app.get("/api/sellers/:id", async (req, res) => {
       if (!seller) return null;
 
       const listings = await db.collection("listings").find({ sellerId, status: "active" }).sort({ createdAt: -1 }).toArray();
-      const reviews = await db.collection("reviews").find({ sellerId }).sort({ createdAt: -1 }).toArray();
+      const reviews = await getReviewsForSeller(sellerId);
       return { seller, listings, reviews };
     });
 
@@ -680,34 +963,18 @@ app.post("/api/sellers/:id/reviews", requireAuth, async (req, res) => {
   try {
     const sellerId = oid(req.params.id);
     const authorId = req.currentUser._id;
-    if (sellerId.equals(authorId)) return res.status(400).json({ error: "Negalima vertinti savęs" });
 
-    const conv = await db.collection("conversations").findOne({ buyerId: authorId, sellerId });
-    if (!conv) return res.status(403).json({ error: "Atsiliepimą gali palikti tik pirkėjas, rašęs pardavėjui" });
-
-    await db.collection("reviews").insertOne({
+    const result = await createSellerReview({
       sellerId,
       authorId,
-      conversationId: conv._id,
-      rating: Number(req.body.rating),
-      text: req.body.text || "",
-      createdAt: new Date()
+      rating: req.body.rating,
+      text: req.body.text
     });
-    const agg = await db.collection("reviews").aggregate([
-      { $match: { sellerId } },
-      { $group: { _id: "$sellerId", avg: { $avg: "$rating" }, count: { $sum: 1 } } }
-    ]).toArray();
-    if (agg[0]) {
-      await db.collection("users").updateOne(
-        { _id: sellerId },
-        { $set: { ratingAvg: Math.round(agg[0].avg * 100) / 100, ratingCount: agg[0].count } }
-      );
-    }
-    await invalidateCache([cacheKeys.seller(sellerId)]);
-    res.status(201).json({ ok: true });
+
+    res.status(201).json({ ok: true, ...result });
   } catch (e) {
     if (e.code === 11000) return res.status(409).json({ error: "Jau įvertinote šį pardavėją" });
-    res.status(400).json({ error: e.message });
+    res.status(e.statusCode || 400).json({ error: e.message });
   }
 });
 

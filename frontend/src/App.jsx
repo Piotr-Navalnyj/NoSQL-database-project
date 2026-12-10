@@ -101,6 +101,31 @@ const INITIAL_FILTERS = {
   page: 1
 };
 
+const EMPTY_CAR_FORM = {
+  title: "",
+  make: "",
+  model: "",
+  year: "",
+  price: "",
+  mileage: "",
+  fuel: "diesel",
+  gearbox: "automatic",
+  bodyType: "wagon",
+  drivetrain: "fwd",
+  powerKw: "",
+  engineVolumeL: "",
+  condition: "used",
+  color: "",
+  vin: "",
+  firstRegCountry: "",
+  motUntil: "",
+  city: "",
+  description: "",
+  images: []
+};
+
+const MAX_IMAGE_FILE_BYTES = 5 * 1024 * 1024;
+
 function getPageNumbers(currentPage, totalPages) {
   if (totalPages <= 7) {
     return Array.from({ length: totalPages }, (_, i) => i + 1);
@@ -123,8 +148,44 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString("lt-LT");
 }
 
+function formatDateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString("lt-LT", { dateStyle: "short", timeStyle: "short" });
+}
+
+function toDateInputValue(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toISOString().slice(0, 10);
+}
+
 function hasValue(val) {
   return val !== undefined && val !== null && val !== "";
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error(`Nepavyko nuskaityti failo „${file.name}“.`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function normalizeFavoritesList(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.items)) return raw.items;
+  if (Array.isArray(raw?.favorites)) return raw.favorites;
+  return null;
+}
+
+function getFavoriteListingId(fav) {
+  const id = fav?.listing?._id || fav?.listing?.id || fav?.listingId;
+  return id ? String(id) : "";
 }
 
 export default function App() {
@@ -142,9 +203,16 @@ export default function App() {
 
   const [filters, setFilters] = useState(INITIAL_FILTERS);
   const [listingsData, setListingsData] = useState({ items: [], total: 0, page: 1, pages: 1, cache: "" });
+  const [favoriteIds, setFavoriteIds] = useState(() => new Set());
+  const [togglingFavoriteId, setTogglingFavoriteId] = useState("");
 
   const [selected, setSelected] = useState(null);
   const [similar, setSimilar] = useState([]);
+  const [reviews, setReviews] = useState([]);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewText, setReviewText] = useState("");
+  const [reviewError, setReviewError] = useState("");
+  const [submittingReview, setSubmittingReview] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [loadingListing, setLoadingListing] = useState(false);
   const [phoneShown, setPhoneShown] = useState("");
@@ -152,26 +220,26 @@ export default function App() {
   const [editingListingId, setEditingListingId] = useState("");
   const [editCar, setEditCar] = useState(null);
   const [myListings, setMyListings] = useState([]);
+  const [myListingsLoading, setMyListingsLoading] = useState(false);
 
-  const [newCar, setNewCar] = useState({
-    make: "",
-    model: "",
-    year: "",
-    price: "",
-    mileage: "",
-    fuel: "diesel",
-    gearbox: "automatic",
-    bodyType: "wagon",
-    city: "",
-    description: ""
-  });
+  const [newCar, setNewCar] = useState(() => ({ ...EMPTY_CAR_FORM }));
+  const [newImageUrl, setNewImageUrl] = useState("");
+  const [editImageUrl, setEditImageUrl] = useState("");
+  const [uploadingImages, setUploadingImages] = useState(false);
 
   const [analyticsParams, setAnalyticsParams] = useState({ unit: "day", days: 30 });
   const [analytics, setAnalytics] = useState(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsError, setAnalyticsError] = useState("");
   const [favorites, setFavorites] = useState([]);
+  const [favoritesLoading, setFavoritesLoading] = useState(false);
+  const [favoritesError, setFavoritesError] = useState("");
   const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState("");
+  const [conversationMessages, setConversationMessages] = useState([]);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
   const [reports, setReports] = useState([]);
 
   const isAdmin = Array.isArray(currentUser?.capabilities) && currentUser.capabilities.includes("admin");
@@ -187,10 +255,122 @@ export default function App() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok && !data.error) {
-      return { ...data, error: `HTTP klaida (${res.status})` };
+      return { ...data, status: res.status, error: `HTTP klaida (${res.status})` };
     }
-    return data;
+    return { ...data, ...(res.ok ? {} : { status: res.status }) };
   };
+
+  async function fetchFavoriteIdSet(activeToken = token) {
+    if (!activeToken) return new Set();
+    const res = await fetch("/api/favorites", {
+      headers: {
+        "Content-Type": "application/json",
+        "x-session-token": activeToken
+      }
+    });
+    if (!res.ok) return new Set();
+    const data = await res.json().catch(() => null);
+    const list = normalizeFavoritesList(data);
+    if (!list) return new Set();
+    return new Set(list.map(getFavoriteListingId).filter(Boolean));
+  }
+
+  async function syncFavoriteIds(activeToken = token) {
+    if (!activeToken) {
+      setFavoriteIds(new Set());
+      return;
+    }
+    const idsSet = await fetchFavoriteIdSet(activeToken);
+    setFavoriteIds(idsSet);
+  }
+
+  async function loadFavoritesList(activeToken = token) {
+    if (!activeToken) {
+      setFavorites([]);
+      setFavoriteIds(new Set());
+      setFavoritesError("Prisijunkite, kad matytumėte mėgstamiausius skelbimus.");
+      return;
+    }
+
+    setFavoritesLoading(true);
+    setFavoritesError("");
+    try {
+      const res = await fetch("/api/favorites", {
+        headers: {
+          "Content-Type": "application/json",
+          "x-session-token": activeToken
+        }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFavoritesError(data?.error || `Nepavyko gauti mėgstamiausių (HTTP ${res.status}).`);
+        setFavorites([]);
+        return;
+      }
+
+      const list = normalizeFavoritesList(data);
+      if (!list) {
+        setFavoritesError("Netikėtas /api/favorites atsakymo formatas.");
+        setFavorites([]);
+        return;
+      }
+
+      setFavorites(list);
+      setFavoriteIds(new Set(list.map(getFavoriteListingId).filter(Boolean)));
+    } catch (err) {
+      setFavoritesError(err?.message || "Nepavyko įkelti mėgstamiausių skelbimų.");
+      setFavorites([]);
+    } finally {
+      setFavoritesLoading(false);
+    }
+  }
+
+  async function loadMyListings() {
+    if (!token) {
+      setMyListings([]);
+      return;
+    }
+    setMyListingsLoading(true);
+    try {
+      const data = await api("/api/users/me/listings");
+      if (data.error) {
+        setActionError(data.error);
+        setMyListings([]);
+        return;
+      }
+      setActionError("");
+      setMyListings(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setActionError(err.message || "Nepavyko įkelti jūsų skelbimų.");
+      setMyListings([]);
+    } finally {
+      setMyListingsLoading(false);
+    }
+  }
+
+  async function fetchReviewsForListing(listingId, sellerId) {
+    if (sellerId) {
+      const bySeller = await api(`/api/sellers/${sellerId}`);
+      if (!bySeller.error && Array.isArray(bySeller.reviews)) {
+        return {
+          reviews: bySeller.reviews,
+          ratingAvg: bySeller.seller?.ratingAvg,
+          ratingCount: bySeller.seller?.ratingCount
+        };
+      }
+    }
+    if (listingId) {
+      const byListing = await api(`/api/listings/${listingId}/reviews`);
+      if (!byListing.error && Array.isArray(byListing.reviews)) {
+        return {
+          reviews: byListing.reviews,
+          ratingAvg: byListing.ratingAvg,
+          ratingCount: byListing.ratingCount
+        };
+      }
+    }
+    return { reviews: [], ratingAvg: undefined, ratingCount: undefined };
+  }
 
   async function loadAnalytics(params = analyticsParams) {
     setAnalyticsLoading(true);
@@ -212,11 +392,137 @@ export default function App() {
     }
   }
 
+  async function loadConversations() {
+    const list = await api("/api/conversations");
+    if (Array.isArray(list)) {
+      setConversations(list);
+      return list;
+    }
+    return [];
+  }
+
+  async function openConversation(convId) {
+    if (!convId) return;
+    setActiveConversationId(String(convId));
+    setMessagesLoading(true);
+    setActionError("");
+    try {
+      const msgs = await api(`/api/conversations/${convId}/messages`);
+      if (msgs.error) {
+        setActionError(msgs.error);
+        setConversationMessages([]);
+      } else {
+        setConversationMessages(Array.isArray(msgs) ? msgs : []);
+      }
+    } catch (err) {
+      setActionError(err.message || "Nepavyko įkelti žinučių.");
+      setConversationMessages([]);
+    } finally {
+      setMessagesLoading(false);
+    }
+  }
+
+  async function handleSendReply(e) {
+    e.preventDefault();
+    if (!activeConversationId) return;
+    const trimmed = replyText.trim();
+    if (!trimmed) return;
+
+    setSendingReply(true);
+    setActionError("");
+    try {
+      const resData = await api(`/api/conversations/${activeConversationId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ text: trimmed })
+      });
+      if (resData.error) {
+        setActionError(resData.error);
+        return;
+      }
+      setReplyText("");
+      await openConversation(activeConversationId);
+      await loadConversations();
+    } catch (err) {
+      setActionError(err.message || "Nepavyko išsiųsti žinutės.");
+    } finally {
+      setSendingReply(false);
+    }
+  }
+
+  async function handleListingReviewSubmit(e) {
+    e.preventDefault();
+    const listingId = selected?.listing?._id;
+    const sellerId = selected?.listing?.sellerId || selected?.seller?._id;
+    if (!listingId) return;
+
+    const ratingNum = Number(reviewRating);
+    if (!Number.isInteger(ratingNum) || ratingNum < 1 || ratingNum > 5) {
+      setReviewError("Įvertinimas turi būti nuo 1 iki 5.");
+      return;
+    }
+
+    setSubmittingReview(true);
+    setReviewError("");
+    try {
+      const payload = {
+        rating: ratingNum,
+        text: reviewText.trim()
+      };
+      let resData = await api(`/api/listings/${listingId}/reviews`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+
+      if (resData.status === 404 && sellerId) {
+        const sellerRes = await api(`/api/sellers/${sellerId}/reviews`, {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        if (!sellerRes.error) {
+          resData = sellerRes;
+        } else {
+          setReviewError(
+            `${sellerRes.error} (patikrinkite, ar paleistas atnaujintas server.js su /api/listings/:id/reviews)`
+          );
+          return;
+        }
+      }
+
+      if (resData.error) {
+        setReviewError(resData.error);
+        return;
+      }
+
+      setReviewText("");
+      setReviewRating(5);
+
+      const fetched = await fetchReviewsForListing(listingId, sellerId);
+      setReviews(fetched.reviews);
+      setSelected((prev) => {
+        if (!prev?.seller) return prev;
+        return {
+          ...prev,
+          seller: {
+            ...prev.seller,
+            ratingAvg: resData.ratingAvg ?? fetched.ratingAvg ?? prev.seller.ratingAvg,
+            ratingCount: resData.ratingCount ?? fetched.ratingCount ?? prev.seller.ratingCount
+          }
+        };
+      });
+      alert("Atsiliepimas išsaugotas!");
+    } catch (err) {
+      setReviewError(err.message || "Nepavyko pateikti atsiliepimo.");
+    } finally {
+      setSubmittingReview(false);
+    }
+  }
+
   useEffect(() => {
     if (!token) return;
-    api("/api/auth/me").then((user) => {
+    api("/api/auth/me").then(async (user) => {
       if (user._id) {
         setCurrentUser(user);
+        await syncFavoriteIds(token);
       } else {
         localStorage.removeItem("sessionToken");
         setToken("");
@@ -235,6 +541,10 @@ export default function App() {
   }, [token]);
 
   useEffect(() => {
+    syncFavoriteIds(token).catch(() => {});
+  }, [currentUser?._id, token, tab]);
+
+  useEffect(() => {
     if (!showAuth) return undefined;
     function closeOnEscape(event) {
       if (event.key === "Escape") setShowAuth(false);
@@ -245,12 +555,37 @@ export default function App() {
 
   useEffect(() => {
     if (tab === "browse") loadListings();
+  }, [tab, filters, token, currentUser?._id]);
+
+  useEffect(() => {
     if (tab === "analytics") loadAnalytics(analyticsParams);
-    if (tab === "favorites" && token) api("/api/favorites").then(setFavorites);
-    if (tab === "messages" && token) api("/api/conversations").then(setConversations);
-    if (tab === "admin" && token) api("/api/admin/reports").then(setReports);
-    if (tab === "myListings" && token) api("/api/users/me/listings").then(setMyListings);
-  }, [tab, filters, token, analyticsParams.unit, analyticsParams.days]);
+  }, [tab, analyticsParams.unit, analyticsParams.days]);
+
+  useEffect(() => {
+    if (tab === "favorites") {
+      loadFavoritesList(token);
+    }
+    if (tab === "messages" && token) {
+      loadConversations().then((list) => {
+        const currentId = activeConversationId && list.some((c) => String(c._id) === String(activeConversationId))
+          ? activeConversationId
+          : list[0]?._id;
+        if (currentId) openConversation(currentId);
+        else {
+          setActiveConversationId("");
+          setConversationMessages([]);
+        }
+      });
+    }
+    if (tab === "admin" && token) {
+      api("/api/admin/reports").then((list) => {
+        if (Array.isArray(list)) setReports(list);
+      });
+    }
+    if (tab === "myListings" && token) {
+      loadMyListings();
+    }
+  }, [tab, token]);
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
@@ -267,6 +602,7 @@ export default function App() {
         setAuthReady(true);
         setShowAuth(false);
         setAuthForm({ ...authForm, password: "" });
+        await syncFavoriteIds(data.token);
       } else {
         setAuthError(data.error || "Nepavyko prisijungti");
       }
@@ -284,8 +620,18 @@ export default function App() {
       localStorage.removeItem("sessionToken");
       setToken("");
       setCurrentUser(null);
+      setFavoriteIds(new Set());
+      setFavorites([]);
+      setFavoritesError("");
+      setMyListings([]);
+      setConversations([]);
+      setActiveConversationId("");
+      setConversationMessages([]);
+      setReplyText("");
       setTab("browse");
       setSelected(null);
+      setReviews([]);
+      setReviewError("");
       setEditingListingId("");
       setEditCar(null);
       setAuthForm({ ...authForm, password: "" });
@@ -300,6 +646,83 @@ export default function App() {
     });
     const data = await api(`/api/listings?${params.toString()}`);
     setListingsData(data);
+
+    if (token) {
+      const favSet = await fetchFavoriteIdSet(token);
+      if (favSet.size > 0 || Array.isArray(data.favoriteIds)) {
+        const merged = new Set([
+          ...favSet,
+          ...(Array.isArray(data.favoriteIds) ? data.favoriteIds.map(String) : [])
+        ]);
+        setFavoriteIds(merged);
+      } else {
+        setFavoriteIds(new Set());
+      }
+    } else {
+      setFavoriteIds(new Set());
+    }
+  }
+
+  async function handleFavoriteClick(listingId) {
+    if (!currentUser || !token) {
+      setAuthMode("login");
+      setShowAuth(true);
+      return;
+    }
+
+    const key = String(listingId);
+    if (togglingFavoriteId === key) return;
+    setTogglingFavoriteId(key);
+    setActionError("");
+
+    const isCurrentlyFavorited = favoriteIds.has(key);
+
+    try {
+      if (isCurrentlyFavorited) {
+        const delRes = await api(`/api/favorites/${listingId}`, { method: "DELETE" });
+        if (delRes.error) {
+          setActionError(delRes.error);
+          return;
+        }
+        setFavoriteIds((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+        setFavorites((prev) => prev.filter((f) => getFavoriteListingId(f) !== key));
+        setListingsData((prev) => ({
+          ...prev,
+          items: (prev.items || []).map((item) =>
+            String(item._id) === key
+              ? { ...item, favoritesCount: Math.max(0, (item.favoritesCount || 0) - 1) }
+              : item
+          )
+        }));
+      } else {
+        const postRes = await api(`/api/favorites/${listingId}`, { method: "POST" });
+        if (postRes.error && !postRes.alreadyFavorited) {
+          setActionError(postRes.error);
+          return;
+        }
+        setFavoriteIds((prev) => {
+          const next = new Set(prev);
+          next.add(key);
+          return next;
+        });
+        if (!postRes.alreadyFavorited) {
+          setListingsData((prev) => ({
+            ...prev,
+            items: (prev.items || []).map((item) =>
+              String(item._id) === key
+                ? { ...item, favoritesCount: (item.favoritesCount || 0) + 1 }
+                : item
+            )
+          }));
+        }
+      }
+    } finally {
+      setTogglingFavoriteId("");
+    }
   }
 
   function goToPage(nextPage) {
@@ -313,6 +736,10 @@ export default function App() {
     setPhoneShown("");
     setSelected(null);
     setSimilar([]);
+    setReviews([]);
+    setReviewError("");
+    setReviewRating(5);
+    setReviewText("");
     setDetailError("");
     setLoadingListing(true);
     try {
@@ -322,6 +749,15 @@ export default function App() {
         return;
       }
       setSelected(data);
+
+      const expectedCount = Number(data.seller?.ratingCount || 0);
+      if (Array.isArray(data.reviews) && (data.reviews.length > 0 || expectedCount === 0)) {
+        setReviews(data.reviews);
+      } else {
+        const fetched = await fetchReviewsForListing(data.listing._id, data.listing.sellerId);
+        setReviews(Array.isArray(fetched.reviews) ? fetched.reviews : []);
+      }
+
       try {
         const sim = await api(`/api/listings/${id}/similar`);
         if (sim.error) throw new Error(sim.error);
@@ -339,24 +775,38 @@ export default function App() {
 
   async function handleCreateListing(e) {
     e.preventDefault();
-    const data = await api("/api/listings", { method: "POST", body: JSON.stringify(newCar) });
+    if (uploadingImages) {
+      setActionError("Palaukite, kol baigs įsikelti nuotraukos.");
+      return;
+    }
+    const payload = {
+      ...newCar,
+      images: getImageItems(newCar)
+    };
+    const data = await api("/api/listings", { method: "POST", body: JSON.stringify(payload) });
     if (data.error) {
       setActionError(data.error);
       return;
     }
     setActionError("");
-    setNewCar({
-      make: "", model: "", year: "", price: "", mileage: "",
-      fuel: "diesel", gearbox: "automatic", bodyType: "wagon", city: "", description: ""
-    });
+    setNewCar({ ...EMPTY_CAR_FORM });
+    setNewImageUrl("");
     setTab("browse");
   }
 
   async function handleUpdateListing(e) {
     e.preventDefault();
+    if (uploadingImages) {
+      setActionError("Palaukite, kol baigs įsikelti nuotraukos.");
+      return;
+    }
+    const payload = {
+      ...editCar,
+      images: getImageItems(editCar)
+    };
     const data = await api(`/api/listings/${editingListingId}`, {
       method: "PATCH",
-      body: JSON.stringify(editCar)
+      body: JSON.stringify(payload)
     });
     if (data.error) {
       setActionError(data.error);
@@ -365,23 +815,35 @@ export default function App() {
     setActionError("");
     setEditingListingId("");
     setEditCar(null);
+    setEditImageUrl("");
     await openListing(editingListingId);
-    api("/api/users/me/listings").then(setMyListings);
+    loadMyListings();
   }
 
   function startEditing(listing) {
     setEditingListingId(listing._id);
+    setEditImageUrl("");
     setEditCar({
-      make: listing.make,
-      model: listing.model,
-      year: listing.year,
-      price: listing.price,
-      mileage: listing.mileage,
-      fuel: listing.fuel,
-      gearbox: listing.gearbox,
-      bodyType: listing.bodyType,
+      title: listing.title || "",
+      make: listing.make || "",
+      model: listing.model || "",
+      year: listing.year ?? "",
+      price: listing.price ?? "",
+      mileage: listing.mileage ?? "",
+      fuel: listing.fuel || "diesel",
+      gearbox: listing.gearbox || "automatic",
+      bodyType: listing.bodyType || "wagon",
+      drivetrain: listing.drivetrain || "fwd",
+      powerKw: listing.powerKw ?? "",
+      engineVolumeL: listing.engineVolumeL ?? "",
+      condition: listing.condition || "used",
+      color: listing.color || "",
+      vin: listing.vin || "",
+      firstRegCountry: listing.firstRegCountry || "",
+      motUntil: toDateInputValue(listing.motUntil),
       city: listing.location?.city || "",
-      description: listing.description || ""
+      description: listing.description || "",
+      images: getImageItems(listing)
     });
     setActionError("");
   }
@@ -416,7 +878,7 @@ export default function App() {
 
   function getImageItems(listing) {
     if (!Array.isArray(listing?.images)) return [];
-    return listing.images
+    const items = listing.images
       .map((img, idx) => {
         if (typeof img === "string") {
           return { url: img.trim(), isMain: idx === 0, order: idx };
@@ -429,6 +891,93 @@ export default function App() {
       })
       .filter((item) => item.url.length > 0)
       .sort((a, b) => a.order - b.order);
+
+    const hasExplicitMain = items.some((item) => item.isMain);
+    return items.map((item, idx) => ({
+      url: item.url,
+      isMain: hasExplicitMain ? item.isMain : idx === 0,
+      order: idx
+    }));
+  }
+
+  async function handleFilesSelected(fileList, car, setCar, inputEl) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    setUploadingImages(true);
+    setActionError("");
+    try {
+      const added = [];
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) {
+          setActionError(`Failas „${file.name}“ nėra nuotrauka.`);
+          continue;
+        }
+        if (file.size > MAX_IMAGE_FILE_BYTES) {
+          setActionError(`Failas „${file.name}“ viršija 5 MB limitą.`);
+          continue;
+        }
+        const dataUrl = await readFileAsDataUrl(file);
+        if (dataUrl) added.push(dataUrl);
+      }
+
+      if (added.length) {
+        const current = getImageItems(car);
+        const hasMain = current.some((i) => i.isMain);
+        const merged = [
+          ...current,
+          ...added.map((url, idx) => ({
+            url,
+            isMain: !hasMain && current.length === 0 && idx === 0,
+            order: current.length + idx
+          }))
+        ].map((item, idx) => ({ ...item, order: idx }));
+        setCar({ ...car, images: merged });
+      }
+    } catch (err) {
+      setActionError(err.message || "Nepavyko įkelti nuotraukų.");
+    } finally {
+      setUploadingImages(false);
+      if (inputEl) inputEl.value = "";
+    }
+  }
+
+  function handleAddImageUrl(rawUrl, setRawUrl, car, setCar) {
+    const trimmed = (rawUrl || "").trim();
+    if (!trimmed) return;
+    if (!/^https?:\/\//i.test(trimmed) && !trimmed.startsWith("data:image/")) {
+      setActionError("Nuotraukos nuoroda turi prasidėti http:// arba https://.");
+      return;
+    }
+    setActionError("");
+    const current = getImageItems(car);
+    const hasMain = current.some((i) => i.isMain);
+    const next = [
+      ...current,
+      { url: trimmed, isMain: !hasMain && current.length === 0, order: current.length }
+    ].map((item, idx) => ({ ...item, order: idx }));
+    setCar({ ...car, images: next });
+    setRawUrl("");
+  }
+
+  function handleSetMainImage(targetIdx, car, setCar) {
+    const next = getImageItems(car).map((item, idx) => ({
+      ...item,
+      isMain: idx === targetIdx,
+      order: idx
+    }));
+    setCar({ ...car, images: next });
+  }
+
+  function handleRemoveImage(targetIdx, car, setCar) {
+    const remaining = getImageItems(car).filter((_, idx) => idx !== targetIdx);
+    const hasMain = remaining.some((i) => i.isMain);
+    const next = remaining.map((item, idx) => ({
+      ...item,
+      isMain: hasMain ? item.isMain : idx === 0,
+      order: idx
+    }));
+    setCar({ ...car, images: next });
   }
 
   function renderListingThumbnails(listing) {
@@ -442,7 +991,7 @@ export default function App() {
         {items.length > 0 ? (
           items.map((item, idx) => (
             <div
-              key={`${item.url}-${idx}`}
+              key={`${idx}-${item.url.slice(0, 32)}`}
               className={`listing-thumb-box ${isSingle ? "listing-thumb-box--full" : ""}`}
             >
               <img
@@ -462,34 +1011,179 @@ export default function App() {
     );
   }
 
-  function renderCarFields(car, setCar) {
+  function renderCarFields(car, setCar, urlValue, setUrlValue, idPrefix) {
+    const images = getImageItems(car);
+    const fileInputId = `${idPrefix}-photo-files`;
+
     return (
       <>
         <div className="filters">
+          <input
+            placeholder="Skelbimo antraštė (nebūtina)"
+            value={car.title || ""}
+            onChange={(e) => setCar({ ...car, title: e.target.value })}
+          />
           <input placeholder="Markė" value={car.make} onChange={(e) => setCar({ ...car, make: e.target.value })} required />
           <input placeholder="Modelis" value={car.model} onChange={(e) => setCar({ ...car, model: e.target.value })} required />
           <input type="number" placeholder="Metai" value={car.year} onChange={(e) => setCar({ ...car, year: e.target.value })} required />
           <input type="number" placeholder="Kaina €" value={car.price} onChange={(e) => setCar({ ...car, price: e.target.value })} required />
           <input type="number" placeholder="Rida km" value={car.mileage} onChange={(e) => setCar({ ...car, mileage: e.target.value })} required />
+
           <select value={car.fuel} onChange={(e) => setCar({ ...car, fuel: e.target.value })}>
             {Object.entries(FUEL_LABELS).map(([val, label]) => (
               <option key={val} value={val}>{label}</option>
             ))}
           </select>
+
           <select value={car.gearbox} onChange={(e) => setCar({ ...car, gearbox: e.target.value })}>
             {Object.entries(GEARBOX_LABELS).map(([val, label]) => (
               <option key={val} value={val}>{label}</option>
             ))}
           </select>
+
           <select value={car.bodyType} onChange={(e) => setCar({ ...car, bodyType: e.target.value })}>
             {Object.entries(BODY_LABELS).map(([val, label]) => (
               <option key={val} value={val}>{label}</option>
             ))}
           </select>
+
+          <select value={car.drivetrain || "fwd"} onChange={(e) => setCar({ ...car, drivetrain: e.target.value })}>
+            {Object.entries(DRIVETRAIN_LABELS)
+              .filter(([k]) => k !== "unspecified")
+              .map(([val, label]) => (
+                <option key={val} value={val}>{label}</option>
+              ))}
+          </select>
+
+          <select value={car.condition || "used"} onChange={(e) => setCar({ ...car, condition: e.target.value })}>
+            {Object.entries(CONDITION_LABELS)
+              .filter(([k]) => k !== "unspecified")
+              .map(([val, label]) => (
+                <option key={val} value={val}>{label}</option>
+              ))}
+          </select>
+
+          <input
+            type="number"
+            placeholder="Galia (kW)"
+            value={car.powerKw ?? ""}
+            onChange={(e) => setCar({ ...car, powerKw: e.target.value })}
+          />
+
+          <input
+            type="number"
+            step="0.1"
+            placeholder="Variklio tūris (l)"
+            value={car.engineVolumeL ?? ""}
+            onChange={(e) => setCar({ ...car, engineVolumeL: e.target.value })}
+          />
+
+          <input
+            placeholder="Spalva (pvz. Juoda)"
+            value={car.color || ""}
+            onChange={(e) => setCar({ ...car, color: e.target.value })}
+          />
+
+          <input
+            placeholder="VIN numeris"
+            value={car.vin || ""}
+            onChange={(e) => setCar({ ...car, vin: e.target.value })}
+          />
+
+          <input
+            placeholder="Pirmoji registracija (šalis)"
+            value={car.firstRegCountry || ""}
+            onChange={(e) => setCar({ ...car, firstRegCountry: e.target.value })}
+          />
+
+          <input
+            type="date"
+            aria-label="Techninė apžiūra iki"
+            title="Techninė apžiūra iki"
+            value={toDateInputValue(car.motUntil)}
+            onChange={(e) => setCar({ ...car, motUntil: e.target.value })}
+          />
+
           <input placeholder="Miestas" value={car.city} onChange={(e) => setCar({ ...car, city: e.target.value })} />
         </div>
+
+        <div className="card" style={{ background: "#f8fafc", marginTop: 12, marginBottom: 10 }}>
+          <h3 style={{ marginTop: 0, fontSize: 16 }}>Automobilio nuotraukos</h3>
+          <div className="row" style={{ gap: 10 }}>
+            <label htmlFor={fileInputId} className="button secondary" style={{ display: "inline-block", cursor: "pointer" }}>
+              {uploadingImages ? "Įkeliama…" : "Pasirinkti nuotraukas iš įrenginio"}
+            </label>
+            <input
+              id={fileInputId}
+              type="file"
+              accept="image/*"
+              multiple
+              style={{ display: "none" }}
+              onChange={(e) => handleFilesSelected(e.target.files, car, setCar, e.target)}
+            />
+            <span className="muted" style={{ fontSize: 13 }}>JPG, PNG, WEBP iki 5 MB</span>
+          </div>
+
+          <div className="row" style={{ marginTop: 10 }}>
+            <input
+              style={{ flex: 1, minWidth: 220 }}
+              placeholder="Arba įklijuokite nuotraukos nuorodą (https://...)"
+              value={urlValue}
+              onChange={(e) => setUrlValue(e.target.value)}
+            />
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => handleAddImageUrl(urlValue, setUrlValue, car, setCar)}
+            >
+              Pridėti nuotraukos URL
+            </button>
+          </div>
+
+          {images.length > 0 ? (
+            <div className="grid" style={{ marginTop: 12 }}>
+              {images.map((img, idx) => (
+                <div key={`${idx}-${img.url.slice(0, 24)}`} className="card" style={{ marginBottom: 0, padding: 8 }}>
+                  <img
+                    src={img.url}
+                    alt={`Nuotrauka ${idx + 1}`}
+                    style={{ width: "100%", height: 150, objectFit: "cover", borderRadius: 6, display: "block" }}
+                  />
+                  <div className="row" style={{ justifyContent: "space-between", marginTop: 8 }}>
+                    <span className="badge">{img.isMain ? "Pagrindinė" : `Nr. ${idx + 1}`}</span>
+                    <div className="row" style={{ gap: 6 }}>
+                      {!img.isMain && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          style={{ padding: "4px 8px", fontSize: 12 }}
+                          onClick={() => handleSetMainImage(idx, car, setCar)}
+                        >
+                          Padaryti pagrindine
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="danger"
+                        style={{ padding: "4px 8px", fontSize: 12 }}
+                        onClick={() => handleRemoveImage(idx, car, setCar)}
+                      >
+                        Pašalinti
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted" style={{ marginTop: 10, marginBottom: 0, fontSize: 13 }}>
+              Nuotraukų nepridėta — bus panaudota numatytoji automobilio iliustracija.
+            </p>
+          )}
+        </div>
+
         <textarea
-          style={{ width: "100%", marginTop: 10 }}
+          style={{ width: "100%", marginTop: 4 }}
           rows="3"
           placeholder="Aprašymas"
           value={car.description}
@@ -538,6 +1232,274 @@ export default function App() {
           ))}
         </tbody>
       </table>
+    );
+  }
+
+  function renderListingReviewsSection(listing, seller) {
+    const isOwnListing = Boolean(currentUser?._id && listing?.sellerId && String(currentUser._id) === String(listing.sellerId));
+    const alreadyReviewed = Boolean(
+      currentUser?._id &&
+      Array.isArray(reviews) &&
+      reviews.some((rev) => String(rev.authorId) === String(currentUser._id))
+    );
+    const totalReviewsCount = seller?.ratingCount ?? reviews.length;
+
+    return (
+      <div className="card" style={{ background: "#f8fafc", marginTop: 20 }}>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <h4 style={{ margin: 0 }}>Pardavėjo atsiliepimai prie šio skelbimo</h4>
+          <span className="badge">
+            Vidurkis: {seller?.ratingAvg ?? 0} / 5 ({totalReviewsCount} atsiliepimų)
+          </span>
+        </div>
+
+        {currentUser && !isOwnListing && !alreadyReviewed && (
+          <form onSubmit={handleListingReviewSubmit} style={{ marginTop: 12 }}>
+            <div className="row" style={{ gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+              <label style={{ fontSize: 13, fontWeight: 600 }}>
+                Įvertinimas (1–5):{" "}
+                <select
+                  aria-label="Įvertinimas nuo 1 iki 5"
+                  value={reviewRating}
+                  onChange={(e) => setReviewRating(Number(e.target.value))}
+                  disabled={submittingReview}
+                >
+                  <option value={5}>5 ★ — Puikiai</option>
+                  <option value={4}>4 ★ — Gerai</option>
+                  <option value={3}>3 ★ — Vidutiniškai</option>
+                  <option value={2}>2 ★ — Prastai</option>
+                  <option value={1}>1 ★ — Labai prastai</option>
+                </select>
+              </label>
+            </div>
+
+            <textarea
+              style={{ width: "100%" }}
+              rows="2"
+              placeholder="Parašykite atsiliepimą apie pardavėją ar automobilį (nebūtina)..."
+              value={reviewText}
+              onChange={(e) => setReviewText(e.target.value)}
+              disabled={submittingReview}
+            />
+
+            {reviewError && (
+              <p className="form-error" role="alert" style={{ marginTop: 6 }}>
+                {reviewError}
+              </p>
+            )}
+
+            <div className="row" style={{ marginTop: 8 }}>
+              <button type="submit" disabled={submittingReview}>
+                {submittingReview ? "Siunčiama…" : "Palikti atsiliepimą"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {currentUser && !isOwnListing && alreadyReviewed && (
+          <p className="muted" style={{ fontSize: 13, marginTop: 10 }}>
+            Jūs jau pateikėte atsiliepimą šiam pardavėjui.
+          </p>
+        )}
+
+        {currentUser && isOwnListing && (
+          <p className="muted" style={{ fontSize: 13, marginTop: 10 }}>
+            Savęs įvertinti negalima.
+          </p>
+        )}
+
+        {!currentUser && (
+          <p className="muted" style={{ fontSize: 13, marginTop: 10 }}>
+            Norėdami palikti atsiliepimą,{" "}
+            <button
+              type="button"
+              className="inline-button"
+              onClick={() => { setAuthMode("login"); setShowAuth(true); }}
+            >
+              prisijunkite
+            </button>.
+          </p>
+        )}
+
+        <div style={{ marginTop: 14 }}>
+          {reviews.length === 0 ? (
+            <p className="muted" style={{ marginBottom: 0 }}>Atsiliepimų dar nėra.</p>
+          ) : (
+            reviews.map((rev, idx) => (
+              <div
+                key={rev._id || `rev-${idx}`}
+                style={{
+                  padding: "8px 10px",
+                  background: "#ffffff",
+                  borderRadius: 6,
+                  border: "1px solid #e2e8f0",
+                  marginBottom: 8
+                }}
+              >
+                <div className="row" style={{ justifyContent: "space-between", fontSize: 13 }}>
+                  <div>
+                    <strong>{rev.authorName || "Registruotas naudotojas"}</strong>
+                    <span className="badge" style={{ marginLeft: 8 }}>{rev.rating} / 5 ★</span>
+                  </div>
+                  <span className="muted" style={{ fontSize: 12 }}>{formatDate(rev.createdAt)}</span>
+                </div>
+                {rev.text ? (
+                  <p style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 14 }}>{rev.text}</p>
+                ) : (
+                  <p className="muted" style={{ margin: "6px 0 0", fontSize: 13 }}>Įvertinimas be komentaro.</p>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  function renderMessagesTab() {
+    const activeConv = conversations.find((c) => String(c._id) === String(activeConversationId)) || null;
+    const myId = currentUser?._id ? String(currentUser._id) : "";
+
+    return (
+      <div className="card">
+        <h2>Mano pokalbiai</h2>
+        {conversations.length === 0 ? (
+          <p className="muted">Pokalbių dar nėra.</p>
+        ) : (
+          <div className="grid" style={{ gridTemplateColumns: "minmax(240px, 1fr) minmax(300px, 1.6fr)", alignItems: "start" }}>
+            <div>
+              {conversations.map((c) => {
+                const isSelected = String(c._id) === String(activeConversationId);
+                const otherParty = myId && c.buyer?._id && String(c.buyer._id) === myId
+                  ? c.seller
+                  : c.buyer;
+                const otherLabel = otherParty
+                  ? `${otherParty.firstName || ""} ${otherParty.lastName || ""}`.trim()
+                  : "";
+
+                return (
+                  <div
+                    key={c._id}
+                    className="card"
+                    style={{
+                      marginBottom: 10,
+                      background: isSelected ? "#eef2ff" : "#f8fafc",
+                      border: isSelected ? "1px solid #6366f1" : undefined
+                    }}
+                  >
+                    <strong>{c.listing?.title || "Skelbimas"}</strong>
+                    {otherLabel && (
+                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                        Pašnekovas: {otherLabel}
+                      </div>
+                    )}
+                    <div style={{ fontSize: 13, marginTop: 4 }}>
+                      {c.lastMessageText || "Nėra žinučių"}
+                    </div>
+                    {c.lastMessageAt && (
+                      <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+                        {formatDateTime(c.lastMessageAt)}
+                      </div>
+                    )}
+                    <div className="row" style={{ marginTop: 8 }}>
+                      <button
+                        type="button"
+                        className={isSelected ? "" : "secondary"}
+                        style={{ padding: "5px 10px", fontSize: 13 }}
+                        onClick={() => openConversation(c._id)}
+                      >
+                        {isSelected ? "Atidaryta" : "Atidaryti pokalbį"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="card" style={{ background: "#f8fafc", marginBottom: 0 }}>
+              {activeConv ? (
+                <>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                    <div>
+                      <h3 style={{ margin: 0 }}>{activeConv.listing?.title || "Pokalbis"}</h3>
+                      {hasValue(activeConv.listing?.price) && (
+                        <span className="muted" style={{ fontSize: 13 }}>{activeConv.listing.price} €</span>
+                      )}
+                    </div>
+                    {activeConv.listing?._id && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        style={{ padding: "5px 10px", fontSize: 13 }}
+                        onClick={() => {
+                          setTab("browse");
+                          openListing(activeConv.listing._id);
+                        }}
+                      >
+                        Skelbimas
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      maxHeight: 340,
+                      overflowY: "auto",
+                      padding: 10,
+                      background: "#ffffff",
+                      borderRadius: 8,
+                      border: "1px solid #e2e8f0",
+                      marginBottom: 12
+                    }}
+                  >
+                    {messagesLoading ? (
+                      <p className="muted">Kraunama žinučių istorija…</p>
+                    ) : conversationMessages.length === 0 ? (
+                      <p className="muted">Šiame pokalbyje žinučių dar nėra.</p>
+                    ) : (
+                      conversationMessages.map((m, idx) => {
+                        const isMine = myId && String(m.senderId) === myId;
+                        return (
+                          <div
+                            key={m._id || idx}
+                            style={{
+                              padding: "8px 10px",
+                              borderRadius: 6,
+                              marginBottom: 8,
+                              background: isMine ? "#eff6ff" : "#f1f5f9"
+                            }}
+                          >
+                            <div className="row" style={{ justifyContent: "space-between", fontSize: 12 }}>
+                              <strong>{isMine ? "Jūs" : "Pašnekovas"}</strong>
+                              <span className="muted">{formatDateTime(m.createdAt)}</span>
+                            </div>
+                            <div style={{ marginTop: 4, whiteSpace: "pre-wrap" }}>{m.text}</div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSendReply} className="row" style={{ gap: 8 }}>
+                    <input
+                      style={{ flex: 1 }}
+                      placeholder="Rašyti atsakymą…"
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      disabled={sendingReply}
+                    />
+                    <button type="submit" disabled={sendingReply || !replyText.trim()}>
+                      {sendingReply ? "Siunčiama…" : "Siųsti"}
+                    </button>
+                  </form>
+                </>
+              ) : (
+                <p className="muted">Pasirinkite pokalbį kairėje, kad matytumėte žinučių istoriją.</p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -897,6 +1859,7 @@ export default function App() {
   const selectedListing = selected?.listing;
   const selectedSeller = selected?.seller;
   const selectedImages = selectedListing ? getImageItems(selectedListing) : [];
+  const safeMyListings = Array.isArray(myListings) ? myListings : [];
 
   return (
     <div>
@@ -1158,29 +2121,37 @@ export default function App() {
             </div>
 
             <div className="listing-list">
-              {listingsData.items?.map((l) => (
-                <div key={l._id} className="card listing-item-row">
-                  {renderListingThumbnails(l)}
-                  <div className="listing-item-info">
-                    <h3>{l.title} ({l.year})</h3>
-                    <div className="price">{l.price} €</div>
-                    <p>{l.mileage} km · {FUEL_LABELS[l.fuel] || l.fuel} · {GEARBOX_LABELS[l.gearbox] || l.gearbox} · {BODY_LABELS[l.bodyType] || l.bodyType} · {l.location?.city}</p>
-                    <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
-                    <div className="row">
-                      <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
-                      {currentUser ? (
-                        <button className="secondary" onClick={async () => {
-                          const r = await api(`/api/favorites/${l._id}`, { method: "POST" });
-                          if (r.error) setActionError(r.error);
-                          else { setActionError(""); alert(r.ok ? "Pridėta!" : (r.reason || "Pridėta!")); }
-                        }}>♥ Įsiminti</button>
-                      ) : (
-                        <button className="secondary" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>Prisijunkite norėdami įsiminti</button>
-                      )}
+              {listingsData.items?.map((l) => {
+                const isFav = favoriteIds.has(String(l._id));
+                const isToggling = togglingFavoriteId === String(l._id);
+                return (
+                  <div key={l._id} className="card listing-item-row">
+                    {renderListingThumbnails(l)}
+                    <div className="listing-item-info">
+                      <h3>{l.title} ({l.year})</h3>
+                      <div className="price">{l.price} €</div>
+                      <p>{l.mileage} km · {FUEL_LABELS[l.fuel] || l.fuel} · {GEARBOX_LABELS[l.gearbox] || l.gearbox} · {BODY_LABELS[l.bodyType] || l.bodyType} · {l.location?.city}</p>
+                      <p style={{ fontSize: 13, color: "#4a5568" }}>Peržiūros: {l.viewsCount || 0} · Mėgstami: {l.favoritesCount || 0}</p>
+                      <div className="row">
+                        <button onClick={() => openListing(l._id)}>Peržiūrėti</button>
+                        {currentUser ? (
+                          <button
+                            type="button"
+                            disabled={isToggling}
+                            aria-pressed={isFav}
+                            className={isFav ? "favorite-btn--active" : "secondary"}
+                            onClick={() => handleFavoriteClick(l._id)}
+                          >
+                            {isFav ? "♥ Įsiminta" : "♥ Įsiminti"}
+                          </button>
+                        ) : (
+                          <button className="secondary" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>Prisijunkite norėdami įsiminti</button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {listingsData.total > 0 && (
@@ -1238,12 +2209,13 @@ export default function App() {
         {editingListingId && editCar && (
           <form className="card" onSubmit={handleUpdateListing}>
             <h2>Redaguoti skelbimą</h2>
-            {renderCarFields(editCar, setEditCar)}
+            {renderCarFields(editCar, setEditCar, editImageUrl, setEditImageUrl, "edit")}
             <div className="row" style={{ marginTop: 10 }}>
-              <button type="submit">Išsaugoti pakeitimus</button>
+              <button type="submit" disabled={uploadingImages}>Išsaugoti pakeitimus</button>
               <button type="button" className="secondary" onClick={() => {
                 setEditingListingId("");
                 setEditCar(null);
+                setEditImageUrl("");
                 setActionError("");
               }}>Atšaukti</button>
             </div>
@@ -1276,7 +2248,7 @@ export default function App() {
                 <h4>Nuotraukos ({selectedImages.length})</h4>
                 <div className="grid">
                   {selectedImages.map((img, idx) => (
-                    <div key={`${img.url}-${idx}`} className="card" style={{ marginBottom: 0, padding: 8 }}>
+                    <div key={`${idx}-${img.url.slice(0, 32)}`} className="card" style={{ marginBottom: 0, padding: 8 }}>
                       <img
                         src={img.url}
                         alt={`${selectedListing.title} nuotrauka ${idx + 1}`}
@@ -1391,6 +2363,7 @@ export default function App() {
                     if (r.error) { setActionError(r.error); return; }
                     setActionError("");
                     setMsgText("");
+                    if (r.conversationId) setActiveConversationId(String(r.conversationId));
                     alert("Žinutė išsiųsta!");
                   }}>Siųsti</button>
                 </div>
@@ -1401,6 +2374,8 @@ export default function App() {
                 <button className="inline-button" onClick={() => { setAuthMode("login"); setShowAuth(true); }}>prisijunkite</button>.
               </p>
             ) : null}
+
+            {renderListingReviewsSection(selectedListing, selectedSeller)}
 
             <h4 style={{ marginTop: 20 }}>Panašūs skelbimai</h4>
             <div className="grid">
@@ -1418,18 +2393,19 @@ export default function App() {
         {tab === "create" && (
           <form className="card" onSubmit={handleCreateListing}>
             <h2>Naujas automobilio skelbimas</h2>
-            {renderCarFields(newCar, setNewCar)}
-            <button style={{ marginTop: 10 }} type="submit">Publikuoti skelbimą</button>
+            {renderCarFields(newCar, setNewCar, newImageUrl, setNewImageUrl, "create")}
+            <button style={{ marginTop: 10 }} type="submit" disabled={uploadingImages}>Publikuoti skelbimą</button>
           </form>
         )}
 
         {tab === "myListings" && (
           <div className="card">
             <h2>Mano skelbimai</h2>
-            {myListings.length === 0 && <p className="muted">Jūs dar neturite skelbimų.</p>}
-            {myListings.map((listing) => (
+            {myListingsLoading && <p className="muted">Kraunami skelbimai…</p>}
+            {!myListingsLoading && safeMyListings.length === 0 && <p className="muted">Jūs dar neturite skelbimų.</p>}
+            {safeMyListings.map((listing) => (
               <div key={listing._id} className="row listing-row">
-                <span><strong>{listing.title}</strong> — {listing.price} € · {listing.status}</span>
+                <span><strong>{listing.title}</strong> — {listing.price} € · {STATUS_LABELS[listing.status] || listing.status}</span>
                 <div className="row">
                   <button className="secondary" onClick={() => {
                     setTab("browse");
@@ -1449,7 +2425,7 @@ export default function App() {
                         return;
                       }
                       setActionError("");
-                      api("/api/users/me/listings").then(setMyListings);
+                      loadMyListings();
                     }}>Pažymėti „Parduota“</button>
                   )}
                 </div>
@@ -1460,38 +2436,79 @@ export default function App() {
 
         {tab === "favorites" && (
           <div className="card">
-            <h2>Mano mėgstamiausi skelbimai</h2>
-            {favorites.map((f) => (
-              <div key={f._id} className="row" style={{ justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid #eee" }}>
-                <span><strong>{f.listing.title}</strong> — {f.listing.price} €</span>
-                <div className="row">
-                  <button onClick={() => {
-                    setTab("browse");
-                    openListing(f.listing._id);
-                  }}>Peržiūrėti</button>
-                  <button className="danger" onClick={async () => {
-                    const r = await api(`/api/favorites/${f.listing._id}`, { method: "DELETE" });
-                    if (r.error) { setActionError(r.error); return; }
-                    setActionError("");
-                    api("/api/favorites").then(setFavorites);
-                  }}>Pašalinti</button>
-                </div>
-              </div>
-            ))}
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <h2 style={{ margin: 0 }}>Mano mėgstamiausi skelbimai</h2>
+              <button type="button" className="secondary" onClick={() => loadFavoritesList(token)}>
+                Atnaujinti
+              </button>
+            </div>
+
+            {favoritesLoading && <p className="muted">Kraunami mėgstamiausi skelbimai…</p>}
+            {!favoritesLoading && favoritesError && (
+              <p className="form-error" role="alert">{favoritesError}</p>
+            )}
+            {!favoritesLoading && !favoritesError && favorites.length === 0 && (
+              <p className="muted">Mėgstamiausių skelbimų sąrašas tuščias.</p>
+            )}
+
+            {!favoritesLoading &&
+              favorites.map((f, idx) => {
+                const listingId = getFavoriteListingId(f);
+                const title = f.listing?.title || (listingId ? `Skelbimas #${listingId}` : "Skelbimas nebepasiekiamas");
+                const price = f.listing?.price;
+
+                return (
+                  <div
+                    key={f._id || listingId || `fav-${idx}`}
+                    className="row"
+                    style={{ justifyContent: "space-between", padding: "8px 0", borderBottom: "1px solid #eee" }}
+                  >
+                    <span>
+                      <strong>{title}</strong>
+                      {hasValue(price) ? ` — ${price} €` : ""}
+                    </span>
+                    <div className="row">
+                      {listingId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTab("browse");
+                            openListing(listingId);
+                          }}
+                        >
+                          Peržiūrėti
+                        </button>
+                      )}
+                      {listingId && (
+                        <button
+                          type="button"
+                          className="danger"
+                          onClick={async () => {
+                            const r = await api(`/api/favorites/${listingId}`, { method: "DELETE" });
+                            if (r.error) {
+                              setActionError(r.error);
+                              return;
+                            }
+                            setActionError("");
+                            setFavoriteIds((prev) => {
+                              const next = new Set(prev);
+                              next.delete(String(listingId));
+                              return next;
+                            });
+                            await loadFavoritesList(token);
+                          }}
+                        >
+                          Pašalinti
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
           </div>
         )}
 
-        {tab === "messages" && (
-          <div className="card">
-            <h2>Mano pokalbiai</h2>
-            {conversations.map((c) => (
-              <div key={c._id} style={{ padding: "10px 0", borderBottom: "1px solid #eee" }}>
-                <strong>{c.listing?.title}</strong>
-                <div>Paskutinė žinutė: {c.lastMessageText}</div>
-              </div>
-            ))}
-          </div>
-        )}
+        {tab === "messages" && renderMessagesTab()}
 
         {tab === "analytics" && renderAnalytics()}
 
@@ -1511,7 +2528,9 @@ export default function App() {
                       });
                       if (resData.error) { setActionError(resData.error); return; }
                       setActionError("");
-                      api("/api/admin/reports").then(setReports);
+                      api("/api/admin/reports").then((list) => {
+                        if (Array.isArray(list)) setReports(list);
+                      });
                     }}>Slėpti skelbimą</button>
                     <button className="secondary" onClick={async () => {
                       const resData = await api(`/api/admin/reports/${r._id}/resolve`, {
@@ -1520,7 +2539,9 @@ export default function App() {
                       });
                       if (resData.error) { setActionError(resData.error); return; }
                       setActionError("");
-                      api("/api/admin/reports").then(setReports);
+                      api("/api/admin/reports").then((list) => {
+                        if (Array.isArray(list)) setReports(list);
+                      });
                     }}>Atmesti skundą</button>
                   </div>
                 )}
