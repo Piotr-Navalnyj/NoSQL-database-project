@@ -76,6 +76,15 @@ const EVENT_TYPE_LABELS = {
   search_filter: "Paieškos filtrai"
 };
 
+const REPORT_REASON_LABELS = {
+  scam: "Sukčiavimas / apgaulė",
+  fake_photos: "Netikros ar svetimos nuotraukos",
+  wrong_info: "Neteisinga skelbimo informacija (rida, metai ir pan.)",
+  duplicate: "Dubliuojantis skelbimas",
+  prohibited: "Draudžiamas ar netinkamas turinys",
+  other: "Kita priežastis"
+};
+
 const SORT_PRESETS = [
   { id: "newest", label: "Naujausi skelbimai" },
   { id: "oldest", label: "Seniausi skelbimai" },
@@ -225,6 +234,10 @@ export default function App() {
   const [loadingListing, setLoadingListing] = useState(false);
   const [phoneShown, setPhoneShown] = useState("");
   const [msgText, setMsgText] = useState("");
+  const [showReportForm, setShowReportForm] = useState(false);
+  const [reportReason, setReportReason] = useState("wrong_info");
+  const [reportDescription, setReportDescription] = useState("");
+  const [submittingReport, setSubmittingReport] = useState(false);
   const [editingListingId, setEditingListingId] = useState("");
   const [editCar, setEditCar] = useState(null);
   const [myListings, setMyListings] = useState([]);
