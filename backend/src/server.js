@@ -29,14 +29,7 @@ const LISTING_DAYS = 30;
 const MAX_RENEWALS = 5;
 const oid = (id) => new ObjectId(id);
 
-const VALID_REPORT_REASONS = new Set([
-  "scam",
-  "fake_photos",
-  "wrong_info",
-  "duplicate",
-  "prohibited",
-  "other"
-]);
+const VALID_REPORT_REASONS = new Set([  "scam",  "fake_photos",  "wrong_info",  "duplicate",  "prohibited",  "other"]);
 
 const ANALYTICS_PERIOD_FORMAT = {
   day: "%Y-%m-%d",
@@ -66,10 +59,7 @@ function parseValidRating(rawRating) {
 }
 
 async function recalculateSellerRating(sellerId) {
-  const agg = await db.collection("reviews").aggregate([
-    { $match: { sellerId } },
-    { $group: { _id: "$sellerId", avg: { $avg: "$rating" }, count: { $sum: 1 } } }
-  ]).toArray();
+  const agg = await db.collection("reviews").aggregate([    { $match: { sellerId } },    { $group: { _id: "$sellerId", avg: { $avg: "$rating" }, count: { $sum: 1 } } }  ]).toArray();
 
   const ratingAvg = agg[0] ? Math.round(agg[0].avg * 100) / 100 : 0;
   const ratingCount = agg[0] ? agg[0].count : 0;
@@ -206,16 +196,7 @@ async function createSellerReview({ sellerId, authorId, rating, text, listingId 
 }
 
 async function getReviewsForSeller(sellerId) {
-  return db.collection("reviews").aggregate([
-    { $match: { sellerId } },
-    { $sort: { createdAt: -1 } },
-    { $lookup: { from: "users", localField: "authorId", foreignField: "_id", as: "authorDoc" } },
-    { $unwind: { path: "$authorDoc", preserveNullAndEmptyArrays: true } },
-    {
-      $addFields: {
-        authorName: {
-          $cond: [
-            { $gt: [{ $strLenCP: { $trim: { input: { $ifNull: ["$authorName", ""] } } } }, 0] },
+  return db.collection("reviews").aggregate([    { $match: { sellerId } },    { $sort: { createdAt: -1 } },    { $lookup: { from: "users", localField: "authorId", foreignField: "_id", as: "authorDoc" } },    { $unwind: { path: "$authorDoc", preserveNullAndEmptyArrays: true } },    {      $addFields: {        authorName: {          $cond: [            { $gt: [{ $strLenCP: { $trim: { input: { $ifNull: ["$authorName", ""] } } } }, 0] },
             "$authorName",
             {
               $trim: {
@@ -247,6 +228,7 @@ function matchesSavedSearch(listing, search) {
   if (filters.make && String(listing.make || "").toLowerCase() !== String(filters.make).toLowerCase()) return false;
   if (filters.model && String(listing.model || "").toLowerCase() !== String(filters.model).toLowerCase()) return false;
   if (filters.city && String(listing.location?.city || "").toLowerCase() !== String(filters.city).toLowerCase()) return false;
+  if (filters.firstRegCountry && String(listing.firstRegCountry || "").toLowerCase() !== String(filters.firstRegCountry).toLowerCase()) return false;
 
   const fuel = filters.fuel || filters.fuelType;
   if (fuel) {
@@ -270,12 +252,16 @@ function matchesSavedSearch(listing, search) {
   if (filters.drivetrain && String(listing.drivetrain || "").toLowerCase() !== String(filters.drivetrain).toLowerCase()) return false;
   if (filters.condition && String(listing.condition || "").toLowerCase() !== String(filters.condition).toLowerCase()) return false;
 
-  if (filters.priceMin != null && Number(listing.price) < Number(filters.priceMin)) return false;
-  if (filters.priceMax != null && Number(listing.price) > Number(filters.priceMax)) return false;
-  if (filters.yearMin != null && Number(listing.year) < Number(filters.yearMin)) return false;
-  if (filters.yearMax != null && Number(listing.year) > Number(filters.yearMax)) return false;
-  if (filters.mileageMax != null && Number(listing.mileage) > Number(filters.mileageMax)) return false;
-  if (filters.mileageMin != null && Number(listing.mileage) < Number(filters.mileageMin)) return false;
+  if (filters.priceMin != null && filters.priceMin !== "" && Number(listing.price) < Number(filters.priceMin)) return false;
+  if (filters.priceMax != null && filters.priceMax !== "" && Number(listing.price) > Number(filters.priceMax)) return false;
+  if (filters.yearMin != null && filters.yearMin !== "" && Number(listing.year) < Number(filters.yearMin)) return false;
+  if (filters.yearMax != null && filters.yearMax !== "" && Number(listing.year) > Number(filters.yearMax)) return false;
+  if (filters.mileageMin != null && filters.mileageMin !== "" && Number(listing.mileage) < Number(filters.mileageMin)) return false;
+  if (filters.mileageMax != null && filters.mileageMax !== "" && Number(listing.mileage) > Number(filters.mileageMax)) return false;
+  if (filters.powerKwMin != null && filters.powerKwMin !== "" && Number(listing.powerKw) < Number(filters.powerKwMin)) return false;
+  if (filters.powerKwMax != null && filters.powerKwMax !== "" && Number(listing.powerKw) > Number(filters.powerKwMax)) return false;
+  if (filters.engineVolumeMin != null && filters.engineVolumeMin !== "" && Number(listing.engineVolumeL) < Number(filters.engineVolumeMin)) return false;
+  if (filters.engineVolumeMax != null && filters.engineVolumeMax !== "" && Number(listing.engineVolumeL) > Number(filters.engineVolumeMax)) return false;
   return true;
 }
 
@@ -334,11 +320,7 @@ function normalizeImagesInput(rawImages, fallbackTitle = "Automobilis") {
     .sort((a, b) => a.order - b.order);
 
   if (!normalized.length) {
-    return [{
-      url: `https://placehold.co/800x500?text=${encodeURIComponent(fallbackTitle || "Automobilis")}`,
-      isMain: true,
-      order: 0
-    }];
+    return [{      url: `https://placehold.co/800x500?text=${encodeURIComponent(fallbackTitle || "Automobilis")}`,      isMain: true,      order: 0    }];
   }
 
   const hasExplicitMain = normalized.some((img) => img.isMain);
@@ -535,15 +517,18 @@ app.get("/api/listings", async (req, res) => {
     await expireOverdueListings();
 
     const {
-      q, make, model, fuel, gearbox, bodyType, city,
-      priceMin, priceMax, yearMin, yearMax, mileageMax,
+      q, make, model, fuel, gearbox, bodyType, drivetrain, condition, firstRegCountry, city,
+      priceMin, priceMax, yearMin, yearMax, mileageMin, mileageMax,
+      powerKwMin, powerKwMax, engineVolumeMin, engineVolumeMax,
       status = "active",
       sort = "newest", page = "1", pageSize = "9"
     } = req.query;
 
     const p = Math.max(1, parseInt(page, 10) || 1);
     const size = Math.min(50, Math.max(1, parseInt(pageSize, 10) || 9));
-    const cacheKey = cacheKeys.search(req.query);
+    const cacheKey = `search:${JSON.stringify(
+      Object.keys(req.query).sort().map((k) => [k, req.query[k]])
+    )}`;
 
     const result = await cached(cacheKey, 20, async () => {
       const must = [];
@@ -566,12 +551,42 @@ app.get("/api/listings", async (req, res) => {
           }
         });
       }
-      if (make) filter.push({ term: { make } });
-      if (model) filter.push({ term: { model } });
+      const ciMatch = (field, value) => ({
+        bool: {
+          should: [
+            { term: { [field]: value } },
+            { term: { [`${field}.keyword`]: value } },
+            { match_phrase: { [field]: value } }
+          ],
+          minimum_should_match: 1
+        }
+      });
+      if (make) filter.push(ciMatch("make", make));
+      if (model) filter.push(ciMatch("model", model));
       if (fuel) filter.push({ terms: { fuel: Array.isArray(fuel) ? fuel : String(fuel).split(",") } });
-      if (gearbox) filter.push({ term: { gearbox } });
+      if (gearbox) filter.push({ terms: { gearbox: Array.isArray(gearbox) ? gearbox : String(gearbox).split(",") } });
       if (bodyType) filter.push({ terms: { bodyType: Array.isArray(bodyType) ? bodyType : String(bodyType).split(",") } });
-      if (city) filter.push({ term: { city } });
+      if (drivetrain) {
+        const vals = (Array.isArray(drivetrain) ? drivetrain : String(drivetrain).split(",")).map((v) => String(v).trim()).filter(Boolean);
+        filter.push({ bool: { should: [{ terms: { drivetrain: vals } }, { terms: { "drivetrain.keyword": vals } }], minimum_should_match: 1 } });
+      }
+      if (condition) {
+        const vals = (Array.isArray(condition) ? condition : String(condition).split(",")).map((v) => String(v).trim()).filter(Boolean);
+        filter.push({ bool: { should: [{ terms: { condition: vals } }, { terms: { "condition.keyword": vals } }], minimum_should_match: 1 } });
+      }
+      if (firstRegCountry) filter.push(ciMatch("firstRegCountry", String(firstRegCountry).trim()));
+      if (city) {
+        const c = String(city).trim();
+        filter.push({
+          bool: {
+            should: [
+              ciMatch("city", c),
+              ciMatch("location.city", c)
+            ],
+            minimum_should_match: 1
+          }
+        });
+      }
 
       if ((priceMin !== undefined && priceMin !== "") || (priceMax !== undefined && priceMax !== "")) {
         const range = {};
@@ -585,8 +600,23 @@ app.get("/api/listings", async (req, res) => {
         if (yearMax !== undefined && yearMax !== "") range.lte = Number(yearMax);
         filter.push({ range: { year: range } });
       }
-      if (mileageMax !== undefined && mileageMax !== "") {
-        filter.push({ range: { mileage: { lte: Number(mileageMax) } } });
+      if ((mileageMin !== undefined && mileageMin !== "") || (mileageMax !== undefined && mileageMax !== "")) {
+        const range = {};
+        if (mileageMin !== undefined && mileageMin !== "") range.gte = Number(mileageMin);
+        if (mileageMax !== undefined && mileageMax !== "") range.lte = Number(mileageMax);
+        filter.push({ range: { mileage: range } });
+      }
+      if ((powerKwMin !== undefined && powerKwMin !== "") || (powerKwMax !== undefined && powerKwMax !== "")) {
+        const range = {};
+        if (powerKwMin !== undefined && powerKwMin !== "") range.gte = Number(powerKwMin);
+        if (powerKwMax !== undefined && powerKwMax !== "") range.lte = Number(powerKwMax);
+        filter.push({ range: { powerKw: range } });
+      }
+      if ((engineVolumeMin !== undefined && engineVolumeMin !== "") || (engineVolumeMax !== undefined && engineVolumeMax !== "")) {
+        const range = {};
+        if (engineVolumeMin !== undefined && engineVolumeMin !== "") range.gte = Number(engineVolumeMin);
+        if (engineVolumeMax !== undefined && engineVolumeMax !== "") range.lte = Number(engineVolumeMax);
+        filter.push({ range: { engineVolumeL: range } });
       }
 
       const sortMap = {
@@ -1408,11 +1438,17 @@ app.post("/api/saved-searches", requireAuth, async (req, res) => {
     const filters = {};
     for (const key of [
       "q", "make", "model", "priceMin", "priceMax", "yearMin", "yearMax",
-      "mileageMin", "mileageMax", "fuel", "gearbox", "bodyType", "drivetrain", "condition",
+      "mileageMin", "mileageMax", "powerKwMin", "powerKwMax",
+      "engineVolumeMin", "engineVolumeMax",
+      "fuel", "gearbox", "bodyType", "drivetrain", "condition",
       "firstRegCountry", "city"
     ]) {
       if (rawFilters[key] !== undefined && rawFilters[key] !== "") {
-        filters[key] = ["priceMin", "priceMax", "yearMin", "yearMax", "mileageMin", "mileageMax"].includes(key)
+        filters[key] = [
+          "priceMin", "priceMax", "yearMin", "yearMax",
+          "mileageMin", "mileageMax", "powerKwMin", "powerKwMax",
+          "engineVolumeMin", "engineVolumeMax"
+        ].includes(key)
           ? Number(rawFilters[key])
           : rawFilters[key];
       }

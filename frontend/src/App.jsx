@@ -112,6 +112,15 @@ const INITIAL_FILTERS = {
   mileageMax: "",
   fuel: "",
   bodyType: "",
+  gearbox: "",
+  drivetrain: "",
+  condition: "",
+  city: "",
+  powerKwMin: "",
+  powerKwMax: "",
+  engineVolumeMin: "",
+  engineVolumeMax: "",
+  firstRegCountry: "",
   status: "active",
   sort: "newest",
   page: 1
@@ -468,6 +477,7 @@ export default function App() {
   const [actionError, setActionError] = useState("");
 
   const [filters, setFilters] = useState(INITIAL_FILTERS);
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [showSortOptions, setShowSortOptions] = useState(false);
   const [listingsData, setListingsData] = useState({ items: [], total: 0, page: 1, pages: 1, cache: "" });
   const [favoriteIds, setFavoriteIds] = useState(() => new Set());
@@ -2990,6 +3000,18 @@ export default function App() {
     ? MODELS_BY_MAKE[filters.make]
     : ALL_MODELS;
 
+  const activeAdvancedCount = [
+    filters.gearbox,
+    filters.drivetrain,
+    filters.condition,
+    filters.city,
+    filters.powerKwMin,
+    filters.powerKwMax,
+    filters.engineVolumeMin,
+    filters.engineVolumeMax,
+    filters.firstRegCountry
+  ].filter((val) => val !== "" && val !== undefined && val !== null).length;
+
   const currentPage = Number(listingsData.page) || Number(filters.page) || 1;
   const totalPages = Math.max(1, Number(listingsData.pages) || 1);
   const pageNumbers = getPageNumbers(currentPage, totalPages);
@@ -3326,7 +3348,7 @@ export default function App() {
               </div>
 
               <div className="row" style={{ justifyContent: "space-between", marginTop: 10, gap: 10 }}>
-                <div className="row" style={{ gap: 8, alignItems: "center" }}>
+                <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <span style={{ fontWeight: 600, fontSize: 13 }}>Būsenos filtras:</span>
                   <button
                     type="button"
@@ -3343,6 +3365,16 @@ export default function App() {
                   >
                     {filters.status === "sold" ? "✓ Parduoti automobiliai (tik parduoti)" : "Parduoti automobiliai"}
                   </button>
+
+                  <button
+                    type="button"
+                    className={`sort-pill ${showAdvancedFilters ? "sort-pill--active" : "secondary"}`}
+                    aria-expanded={showAdvancedFilters}
+                    onClick={() => setShowAdvancedFilters((prev) => !prev)}
+                  >
+                    {showAdvancedFilters ? "▲ Slėpti išplėstinę paiešką" : "▼ Išplėstinė paieška"}
+                    {activeAdvancedCount > 0 ? ` (${activeAdvancedCount})` : ""}
+                  </button>
                 </div>
 
                 <button
@@ -3353,6 +3385,107 @@ export default function App() {
                   Išvalyti filtrus
                 </button>
               </div>
+
+              {showAdvancedFilters && (
+                <div className="advanced-filters" aria-label="Išplėstiniai automobilio filtrai">
+                  <div className="advanced-filters__grid">
+                    <select
+                      aria-label="Pavarų dėžė"
+                      value={filters.gearbox}
+                      onChange={(e) => setFilters({ ...filters, gearbox: e.target.value, page: 1 })}
+                    >
+                      <option value="">Pavarų dėžė (visos)</option>
+                      {Object.entries(GEARBOX_LABELS).map(([val, label]) => (
+                        <option key={val} value={val}>{label}</option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Varantieji ratai"
+                      value={filters.drivetrain}
+                      onChange={(e) => setFilters({ ...filters, drivetrain: e.target.value, page: 1 })}
+                    >
+                      <option value="">Varantieji ratai (visi)</option>
+                      {Object.entries(DRIVETRAIN_LABELS)
+                        .filter(([k]) => k !== "unspecified")
+                        .map(([val, label]) => (
+                          <option key={val} value={val}>{label}</option>
+                        ))}
+                    </select>
+
+                    <select
+                      aria-label="Automobilio būklė"
+                      value={filters.condition}
+                      onChange={(e) => setFilters({ ...filters, condition: e.target.value, page: 1 })}
+                    >
+                      <option value="">Būklė (visos)</option>
+                      {Object.entries(CONDITION_LABELS)
+                        .filter(([k]) => k !== "unspecified")
+                        .map(([val, label]) => (
+                          <option key={val} value={val}>{label}</option>
+                        ))}
+                    </select>
+
+                    <input
+                      placeholder="Miestas (pvz. Vilnius)"
+                      aria-label="Miestas"
+                      value={filters.city}
+                      onChange={(e) => setFilters({ ...filters, city: e.target.value, page: 1 })}
+                    />
+
+                    <input
+                      placeholder="Pirmoji registracija (šalis)"
+                      aria-label="Pirmoji registracija (šalis)"
+                      value={filters.firstRegCountry}
+                      onChange={(e) => setFilters({ ...filters, firstRegCountry: e.target.value, page: 1 })}
+                    />
+                  </div>
+
+                  <div className="advanced-filters__ranges">
+                    <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "nowrap", minWidth: 0 }}>
+                      <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap" }}>Galia (kW):</span>
+                      <input
+                        type="number"
+                        placeholder="Nuo"
+                        aria-label="Galia nuo (kW)"
+                        value={filters.powerKwMin}
+                        onChange={(e) => setFilters({ ...filters, powerKwMin: e.target.value, page: 1 })}
+                        style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                      />
+                      <input
+                        type="number"
+                        placeholder="Iki"
+                        aria-label="Galia iki (kW)"
+                        value={filters.powerKwMax}
+                        onChange={(e) => setFilters({ ...filters, powerKwMax: e.target.value, page: 1 })}
+                        style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                      />
+                    </div>
+
+                    <div className="row" style={{ gap: 6, alignItems: "center", flexWrap: "nowrap", minWidth: 0 }}>
+                      <span style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap" }}>Tūris (l):</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        placeholder="Nuo"
+                        aria-label="Variklio tūris nuo (l)"
+                        value={filters.engineVolumeMin}
+                        onChange={(e) => setFilters({ ...filters, engineVolumeMin: e.target.value, page: 1 })}
+                        style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        placeholder="Iki"
+                        aria-label="Variklio tūris iki (l)"
+                        value={filters.engineVolumeMax}
+                        onChange={(e) => setFilters({ ...filters, engineVolumeMax: e.target.value, page: 1 })}
+                        style={{ minWidth: 0, flex: "1 1 0", width: "auto" }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="sort-bar">
                 <div
@@ -3898,6 +4031,15 @@ export default function App() {
                           mileageMax: filtersToApply.mileageMax ?? "",
                           fuel: filtersToApply.fuel || "",
                           bodyType: filtersToApply.bodyType || "",
+                          gearbox: filtersToApply.gearbox || "",
+                          drivetrain: filtersToApply.drivetrain || "",
+                          condition: filtersToApply.condition || "",
+                          city: filtersToApply.city || "",
+                          powerKwMin: filtersToApply.powerKwMin ?? "",
+                          powerKwMax: filtersToApply.powerKwMax ?? "",
+                          engineVolumeMin: filtersToApply.engineVolumeMin ?? "",
+                          engineVolumeMax: filtersToApply.engineVolumeMax ?? "",
+                          firstRegCountry: filtersToApply.firstRegCountry || "",
                           page: 1
                         }));
                         setSelected(null);
