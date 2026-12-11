@@ -183,9 +183,6 @@ async function createSellerReview({ sellerId, authorId, rating, text, listingId 
       if (!allowedProps.has("text") && allowedProps.has("comment")) {
         filtered.comment = cleanText;
       }
-      if (!allowedProps.has("authorName") && allowedProps.has("authorName") === false && resolvedAuthorName) {
-        // paliekame tik tai, ką leidžia schema
-      }
       docToInsert = filtered;
     }
   } catch {
@@ -694,6 +691,7 @@ app.get("/api/listings/:id", async (req, res) => {
         createdAt: new Date()
       });
       listing.viewsCount = (listing.viewsCount || 0) + 1;
+      await invalidateCache(["search:"]);
     }
 
     const seller = await db.collection("users").findOne(

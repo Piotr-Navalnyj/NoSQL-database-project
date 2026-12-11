@@ -1142,7 +1142,7 @@ export default function App() {
       setToken("");
       setAuthReady(true);
     });
-  }, []);
+  }, [token]);
 
   useEffect(() => {
     if (token) localStorage.setItem("sessionToken", token);
@@ -1151,7 +1151,7 @@ export default function App() {
 
   useEffect(() => {
     syncFavoriteIds(token).catch(() => {});
-  }, [currentUser?._id, token, tab]);
+  }, [currentUser?._id, token]);
 
   useEffect(() => {
     if (token && currentUser) {
@@ -1174,7 +1174,7 @@ export default function App() {
 
   useEffect(() => {
     if (tab === "browse") loadListings();
-  }, [tab, filters, token, currentUser?._id]);
+  }, [tab, filters, token]);
 
   useEffect(() => {
     if (tab === "analytics") loadAnalytics(analyticsParams);
@@ -1407,6 +1407,16 @@ export default function App() {
         return;
       }
       setSelected(data);
+      if (data.listing?._id && typeof data.listing.viewsCount === "number") {
+        setListingsData((prev) => ({
+          ...prev,
+          items: (prev.items || []).map((item) =>
+            String(item._id) === String(data.listing._id)
+              ? { ...item, viewsCount: data.listing.viewsCount }
+              : item
+          )
+        }));
+      }
 
       const expectedCount = Number(data.seller?.ratingCount || 0);
       if (Array.isArray(data.reviews) && (data.reviews.length > 0 || expectedCount === 0)) {
