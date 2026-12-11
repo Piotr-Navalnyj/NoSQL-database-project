@@ -265,6 +265,13 @@ export default function App() {
   const [favorites, setFavorites] = useState([]);
   const [favoritesLoading, setFavoritesLoading] = useState(false);
   const [favoritesError, setFavoritesError] = useState("");
+  const [savedSearches, setSavedSearches] = useState([]);
+  const [savedSearchesLoading, setSavedSearchesLoading] = useState(false);
+  const [savedSearchesError, setSavedSearchesError] = useState("");
+  const [notifications, setNotifications] = useState([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState("");
+  const [showSearchHistory, setShowSearchHistory] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState("");
   const [conversationMessages, setConversationMessages] = useState([]);
@@ -355,6 +362,100 @@ export default function App() {
     } finally {
       setFavoritesLoading(false);
     }
+  }
+
+  async function loadSavedSearches(activeToken = token) {
+    if (!activeToken) {
+      setSavedSearches([]);
+      setSavedSearchesError("Prisijunkite, kad matytumėte išsaugotas paieškas.");
+      return;
+    }
+    setSavedSearchesLoading(true);
+    setSavedSearchesError("");
+    try {
+      const data = await api("/api/saved-searches", { token: activeToken });
+      if (data.error) {
+        setSavedSearchesError(data.error);
+        setSavedSearches([]);
+      } else {
+        setSavedSearches(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      setSavedSearchesError(err?.message || "Nepavyko įkelti išsaugotų paieškų.");
+      setSavedSearches([]);
+    } finally {
+      setSavedSearchesLoading(false);
+    }
+  }
+
+  async function loadNotifications(activeToken = token) {
+    if (!activeToken) {
+      setNotifications([]);
+      setNotificationsError("Prisijunkite, kad matytumėte pranešimus.");
+      return;
+    }
+    setNotificationsLoading(true);
+    setNotificationsError("");
+    try {
+      const data = await api("/api/notifications", { token: activeToken });
+      if (data.error) {
+        setNotificationsError(data.error);
+        setNotifications([]);
+      } else {
+        setNotifications(Array.isArray(data) ? data : []);
+      }
+    } catch (err) {
+      setNotificationsError(err?.message || "Nepavyko įkelti pranešimų.");
+      setNotifications([]);
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }
+
+  async function deleteSavedSearch(search) {
+    const searchId = String(search._id);
+    setSavedSearches((prev) => prev.filter((item) => String(item._id) !== searchId));
+    try {
+      const result = await api(`/api/saved-searches/${searchId}`, { method: "DELETE" });
+      if (result.error) {
+        throw new Error(result.error);
+      }
+      setActionError("");
+    } catch (err) {
+      setSavedSearches((prev) => (
+        prev.some((item) => String(item._id) === searchId) ? prev : [search, ...prev]
+      ));
+      setActionError(err?.message || "Nepavyko ištrinti paieškos.");
+    }
+  }
+
+  async function saveCurrentSearch() {
+    if (!currentUser) {
+      setAuthMode("login");
+      setShowAuth(true);
+      return;
+    }
+    const searchFilters = Object.fromEntries(
+      Object.entries(filters).filter(([key, value]) => key !== "page" && key !== "sort" && key !== "status" && value !== "")
+    );
+    if (!Object.keys(searchFilters).length) {
+      setActionError("Prieš ieškant pasirinkite bent vieną paieškos kriterijų.");
+      return;
+    }
+    const label = [filters.make, filters.model, filters.q].filter(Boolean).join(" ") || "Automobilių paieška";
+    const result = await api("/api/saved-searches", {
+      method: "POST",
+      body: JSON.stringify({ name: label.slice(0, 100), filters: searchFilters })
+    });
+    if (result.error) {
+      setActionError(result.error);
+      return;
+    }
+    setActionError("");
+    setSavedSearches((prev) => [
+      result,
+      ...prev.filter((search) => String(search._id) !== String(result._id))
+    ]);
   }
 
   async function loadMyListings(activeToken = token) {
@@ -672,6 +773,13 @@ export default function App() {
   }, [currentUser?._id, token, tab]);
 
   useEffect(() => {
+    if (token && currentUser) {
+      loadNotifications(token);
+      loadSavedSearches(token);
+    }
+  }, [token, currentUser?._id]);
+
+  useEffect(() => {
     if (!showAuth) return undefined;
     function closeOnEscape(event) {
       if (event.key === "Escape") setShowAuth(false);
@@ -691,6 +799,10 @@ export default function App() {
   useEffect(() => {
     if (tab === "favorites") {
       loadFavoritesList(token);
+    }
+    if (tab === "savedSearches" && token) {
+      loadSavedSearches(token);
+      loadNotifications(token);
     }
     if (tab === "messages" && token) {
       loadConversations().then((list) => {
@@ -2271,6 +2383,7 @@ export default function App() {
   const selectedSeller = selected?.seller;
   const selectedImages = selectedListing ? getImageItems(selectedListing) : [];
   const safeMyListings = Array.isArray(myListings) ? myListings : [];
+  const searchHistory = savedSearches;
 
   return (
     <div>
@@ -2364,12 +2477,60 @@ export default function App() {
                   gap: 10
                 }}
               >
-                <input
-                  style={{ minWidth: 0 }}
-                  placeholder="Paieška (pvz. audi, hibridas)..."
-                  value={filters.q}
-                  onChange={(e) => setFilters({ ...filters, q: e.target.value, page: 1 })}
-                />
+                <div className="saved-search-input">
+                  <input
+                    style={{ minWidth: 0, width: "100%" }}
+                    placeholder="Paieška (pvz. audi, hibridas)..."
+                    value={filters.q}
+                    aria-label="Automobilio paieška"
+                    aria-autocomplete="list"
+                    aria-expanded={showSearchHistory && searchHistory.length > 0}
+                    onFocus={() => setShowSearchHistory(true)}
+                    onBlur={() => window.setTimeout(() => setShowSearchHistory(false), 120)}
+                    onChange={(e) => setFilters({ ...filters, q: e.target.value, page: 1 })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        setShowSearchHistory(false);
+                        saveCurrentSearch();
+                      }
+                    }}
+                  />
+                  {showSearchHistory && searchHistory.length > 0 && (
+                    <div className="saved-search-suggestions" role="listbox" aria-label="Paieškų istorija">
+                      <div className="saved-search-suggestions__title">Paieškų istorija</div>
+                      {searchHistory.map((search) => {
+                        const savedFilters = search.filters || search.criteria || {};
+                        const query = savedFilters.q || [savedFilters.make, savedFilters.model].filter(Boolean).join(" ") || search.name;
+                        return (
+                          <div key={search._id} className="search-history-item">
+                            <button
+                              type="button"
+                              className="saved-search-suggestion"
+                              role="option"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setFilters((prev) => ({ ...prev, q: query, page: 1 }));
+                                setShowSearchHistory(false);
+                              }}
+                            >
+                              <strong>{query}</strong>
+                            </button>
+                            <button
+                              type="button"
+                              className="search-history-delete"
+                              aria-label={`Ištrinti paiešką ${query}`}
+                              title="Ištrinti iš istorijos"
+                              onClick={() => deleteSavedSearch(search)}
+                            >
+                              ×
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 <select
                   style={{ minWidth: 0 }}
@@ -2387,16 +2548,23 @@ export default function App() {
                   ))}
                 </select>
 
-                <select
-                  style={{ minWidth: 0 }}
-                  value={filters.model}
-                  onChange={(e) => setFilters({ ...filters, model: e.target.value, page: 1 })}
-                >
-                  <option value="">Modelis (visi)</option>
-                  {availableModels.map((mod) => (
-                    <option key={mod} value={mod}>{mod}</option>
-                  ))}
-                </select>
+                <div>
+                  <input
+                    style={{ minWidth: 0, width: "100%" }}
+                    value={filters.model}
+                    placeholder="Modelis (pvz. A4)"
+                    aria-label="Automobilio modelis"
+                    onChange={(e) => {
+                      setFilters({ ...filters, model: e.target.value, page: 1 });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        saveCurrentSearch();
+                      }
+                    }}
+                  />
+                </div>
 
                 <select
                   style={{ minWidth: 0 }}
@@ -2550,19 +2718,9 @@ export default function App() {
                 <span className="badge">Rasta: {listingsData.total}</span>
                 <span className="badge">Puslapis {currentPage} iš {totalPages}</span>
                 {listingsData.cache && <span className="badge cache">Šaltinis: {listingsData.cache}</span>}
-                {currentUser ? (
-                  <button className="secondary" style={{ marginLeft: 8 }} onClick={async () => {
-                    const result = await api("/api/saved-searches", {
-                      method: "POST",
-                      body: JSON.stringify({
-                        name: `Paieška: ${filters.make || filters.model || filters.q || "visi"}`,
-                        filters
-                      })
-                    });
-                    if (result.error) setActionError(result.error);
-                    else { setActionError(""); alert("Paieška išsaugota!"); }
-                  }}>Išsaugoti paiešką</button>
-                ) : <span className="muted" style={{ marginLeft: 8 }}>Prisijunkite, kad išsaugotumėte paiešką.</span>}
+                <button className="secondary" style={{ marginLeft: 8 }} onClick={saveCurrentSearch}>
+                  Ieškoti
+                </button>
               </div>
             </div>
 
@@ -3002,6 +3160,135 @@ export default function App() {
                   </div>
                 );
               })}
+          </div>
+        )}
+
+        {tab === "savedSearches" && (
+          <div className="card">
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <h2 style={{ margin: 0 }}>Išsaugotos paieškos</h2>
+              <button type="button" className="secondary" onClick={() => {
+                loadSavedSearches(token);
+                loadNotifications(token);
+              }}>Atnaujinti</button>
+            </div>
+
+            {savedSearchesLoading && <p className="muted">Kraunamos išsaugotos paieškos…</p>}
+            {!savedSearchesLoading && savedSearchesError && (
+              <p className="form-error" role="alert">{savedSearchesError}</p>
+            )}
+            {!savedSearchesLoading && !savedSearchesError && savedSearches.length === 0 && (
+              <p className="muted">Išsaugotų paieškų nėra. Išsaugokite ją skelbimų paieškos puslapyje.</p>
+            )}
+
+            {!savedSearchesLoading && savedSearches.map((search, idx) => {
+              const searchId = String(search._id || "");
+              const filtersToApply = search.filters || search.criteria || {};
+              return (
+                <div key={searchId || `search-${idx}`} style={{ padding: "10px 0", borderBottom: "1px solid #eee" }}>
+                  <div className="row" style={{ justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                    <div>
+                      <strong>{search.name || "Mano paieška"}</strong>
+                      <div className="muted" style={{ marginTop: 4 }}>
+                        Dažnis: {search.frequency === "instant" ? "Iš karto" : search.frequency === "weekly" ? "Kartą per savaitę" : "Kartą per dieną"}
+                        {" · "}Pranešimai: {search.notify !== false ? "įjungti" : "išjungti"}
+                      </div>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button type="button" onClick={() => {
+                        setFilters((prev) => ({
+                          ...prev,
+                          q: filtersToApply.q || "",
+                          make: filtersToApply.make || "",
+                          model: filtersToApply.model || "",
+                          yearMin: filtersToApply.yearMin ?? "",
+                          yearMax: filtersToApply.yearMax ?? "",
+                          priceMin: filtersToApply.priceMin ?? "",
+                          priceMax: filtersToApply.priceMax ?? "",
+                          mileageMin: filtersToApply.mileageMin ?? "",
+                          mileageMax: filtersToApply.mileageMax ?? "",
+                          fuel: filtersToApply.fuel || "",
+                          bodyType: filtersToApply.bodyType || "",
+                          page: 1
+                        }));
+                        setSelected(null);
+                        setDetailError("");
+                        setTab("browse");
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}>Taikyti</button>
+                      <button type="button" className="secondary" onClick={async () => {
+                        const r = await api(`/api/saved-searches/${searchId}`, {
+                          method: "PATCH",
+                          body: JSON.stringify({ notify: search.notify === false })
+                        });
+                        if (r.error) setActionError(r.error);
+                        else await loadSavedSearches(token);
+                      }}>{search.notify === false ? "Įjungti" : "Išjungti"}</button>
+                      <button type="button" className="danger" onClick={async () => {
+                        if (!window.confirm(`Ištrinti paiešką „${search.name || "Mano paieška"}“?`)) return;
+                        const r = await api(`/api/saved-searches/${searchId}`, { method: "DELETE" });
+                        if (r.error) setActionError(r.error);
+                        else await loadSavedSearches(token);
+                      }}>Ištrinti</button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            <h3 style={{ marginTop: 24 }}>Pranešimai apie naujus atitikimus</h3>
+            {notificationsLoading && <p className="muted">Kraunami pranešimai…</p>}
+            {!notificationsLoading && notificationsError && (
+              <p className="form-error" role="alert">{notificationsError}</p>
+            )}
+            {!notificationsLoading && !notificationsError && notifications.length === 0 && (
+              <p className="muted">Pranešimų nėra.</p>
+            )}
+            {!notificationsLoading && notifications.map((item, idx) => (
+              <div key={item._id || `notification-${idx}`} className="row" style={{
+                justifyContent: "space-between",
+                padding: "8px 0",
+                borderBottom: "1px solid #eee",
+                opacity: item.isRead ? 0.65 : 1
+              }}>
+                <span>
+                  {item.type === "saved_search_match" ? (
+                    <>
+                      <strong>Naujas atitikimas: {item.data?.title || "skelbimas"}</strong>
+                      {hasValue(item.data?.price) ? ` — ${item.data.price} €` : ""}
+                      {item.data?.searchName ? ` (${item.data.searchName})` : ""}
+                    </>
+                  ) : (
+                    <strong>{item.type || "Pranešimas"}</strong>
+                  )}
+                  <div className="muted">{formatDateTime(item.createdAt)}</div>
+                </span>
+                <div className="row">
+                  {item.data?.listingId && (
+                    <button type="button" onClick={() => {
+                      setTab("browse");
+                      openListing(item.data.listingId);
+                    }}>Peržiūrėti</button>
+                  )}
+                  {!item.isRead && (
+                    <button type="button" className="secondary" onClick={async () => {
+                      const r = await api(`/api/notifications/${item._id}/read`, { method: "PATCH" });
+                      if (r.error) setActionError(r.error);
+                      else {
+                        setNotifications((prev) => prev.map((n) =>
+                          String(n._id) === String(item._id) ? { ...n, isRead: true } : n
+                        ));
+                      }
+                    }}>Pažymėti skaitytu</button>
+                  )}
+                  <button type="button" className="danger" onClick={async () => {
+                    const r = await api(`/api/notifications/${item._id}`, { method: "DELETE" });
+                    if (r.error) setActionError(r.error);
+                    else setNotifications((prev) => prev.filter((n) => String(n._id) !== String(item._id)));
+                  }}>Ištrinti</button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
 

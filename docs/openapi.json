@@ -766,9 +766,36 @@
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SavedSearchRequest" } } }
         },
         "responses": {
+          "200": { "description": "Tokia paieška jau išsaugota", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SavedSearch" } } } },
           "201": { "description": "Paieška išsaugota", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SavedSearch" } } } },
           "400": { "description": "Netinkami paieškos duomenys" },
           "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/saved-searches/{id}": {
+      "patch": {
+        "summary": "Atnaujinti išsaugotą paiešką",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Paieška atnaujinta", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SavedSearch" } } } },
+          "400": { "description": "Netinkami duomenys" },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Paieška nerasta" }
+        }
+      },
+      "delete": {
+        "summary": "Ištrinti išsaugotą paiešką",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Paieška ištrinta" },
+          "400": { "description": "Neteisingas identifikatorius" },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Paieška nerasta" }
         }
       }
     },
@@ -793,6 +820,20 @@
         "responses": {
           "200": { "description": "Atnaujinta skaitymo būsena", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } } } } },
           "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/notifications/{id}": {
+      "delete": {
+        "summary": "Ištrinti pranešimą",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Pranešimas ištrintas" },
+          "400": { "description": "Neteisingas identifikatorius" },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Pranešimas nerastas" }
         }
       }
     },

@@ -173,6 +173,75 @@ async function getReviewsForSeller(sellerId) {
   ]).toArray();
 }
 
+function matchesSavedSearch(listing, search) {
+  const filters = search?.filters || search?.criteria || {};
+  const text = `${listing.title || ""} ${listing.make || ""} ${listing.model || ""} ${listing.description || ""}`.toLowerCase();
+
+  if (filters.q && !text.includes(String(filters.q).toLowerCase())) return false;
+  if (filters.make && String(listing.make || "").toLowerCase() !== String(filters.make).toLowerCase()) return false;
+  if (filters.model && String(listing.model || "").toLowerCase() !== String(filters.model).toLowerCase()) return false;
+  if (filters.city && String(listing.location?.city || "").toLowerCase() !== String(filters.city).toLowerCase()) return false;
+
+  const fuel = filters.fuel || filters.fuelType;
+  if (fuel) {
+    const aliases = {
+      dyzelinas: "diesel", benzinas: "petrol", elektra: "electric",
+      hibridas: "hybrid", "benzinas-dujos": "petrol", "benzinas-elektra": "hybrid"
+    };
+    const rawExpected = String(fuel).toLowerCase();
+    const expected = aliases[rawExpected] || rawExpected;
+    const actual = String(listing.fuel || "").toLowerCase();
+    if (actual !== expected) return false;
+  }
+
+  const gearbox = filters.gearbox || filters.transmission;
+  if (gearbox) {
+    const aliases = { automatinė: "automatic", mechaninė: "manual" };
+    const expected = aliases[String(gearbox).toLowerCase()] || String(gearbox).toLowerCase();
+    if (String(listing.gearbox || "").toLowerCase() !== expected) return false;
+  }
+  if (filters.bodyType && String(listing.bodyType || "").toLowerCase() !== String(filters.bodyType).toLowerCase()) return false;
+  if (filters.drivetrain && String(listing.drivetrain || "").toLowerCase() !== String(filters.drivetrain).toLowerCase()) return false;
+  if (filters.condition && String(listing.condition || "").toLowerCase() !== String(filters.condition).toLowerCase()) return false;
+
+  if (filters.priceMin != null && Number(listing.price) < Number(filters.priceMin)) return false;
+  if (filters.priceMax != null && Number(listing.price) > Number(filters.priceMax)) return false;
+  if (filters.yearMin != null && Number(listing.year) < Number(filters.yearMin)) return false;
+  if (filters.yearMax != null && Number(listing.year) > Number(filters.yearMax)) return false;
+  if (filters.mileageMax != null && Number(listing.mileage) > Number(filters.mileageMax)) return false;
+  if (filters.mileageMin != null && Number(listing.mileage) < Number(filters.mileageMin)) return false;
+  return true;
+}
+
+async function createSavedSearchMatches(listing) {
+  const searches = await db.collection("savedSearches").find({
+    notify: { $ne: false },
+    isActive: { $ne: false }
+  }).toArray();
+
+  for (const search of searches) {
+    if (!search.userId || !matchesSavedSearch(listing, search)) continue;
+    const dedupeKey = `match:${search._id}:${listing._id}`;
+    const existing = await db.collection("notifications").findOne({ dedupeKey });
+    if (existing) continue;
+
+    await db.collection("notifications").insertOne({
+      userId: search.userId,
+      type: "saved_search_match",
+      data: {
+        savedSearchId: search._id,
+        searchName: search.name,
+        listingId: listing._id,
+        title: listing.title,
+        price: listing.price
+      },
+      dedupeKey,
+      isRead: false,
+      createdAt: new Date()
+    });
+  }
+}
+
 function normalizeImagesInput(rawImages, fallbackTitle = "Automobilis") {
   const list = Array.isArray(rawImages) && rawImages.length
     ? rawImages
@@ -632,6 +701,9 @@ app.post("/api/listings", requireAuth, requireSeller, async (req, res) => {
     const created = { _id: r.insertedId, ...doc };
     await syncListingToElastic(created);
     await invalidateCache(["search:", "analytics:", cacheKeys.seller(req.currentUser._id)]);
+    createSavedSearchMatches(created).catch((err) =>
+      console.error("Išsaugotos paieškos pranešimų klaida:", err.message)
+    );
     res.status(201).json(created);
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -1169,11 +1241,11 @@ app.post("/api/saved-searches", requireAuth, async (req, res) => {
     const filters = {};
     for (const key of [
       "q", "make", "model", "priceMin", "priceMax", "yearMin", "yearMax",
-      "mileageMax", "fuel", "gearbox", "bodyType", "drivetrain", "condition",
+      "mileageMin", "mileageMax", "fuel", "gearbox", "bodyType", "drivetrain", "condition",
       "firstRegCountry", "city"
     ]) {
       if (rawFilters[key] !== undefined && rawFilters[key] !== "") {
-        filters[key] = ["priceMin", "priceMax", "yearMin", "yearMax", "mileageMax"].includes(key)
+        filters[key] = ["priceMin", "priceMax", "yearMin", "yearMax", "mileageMin", "mileageMax"].includes(key)
           ? Number(rawFilters[key])
           : rawFilters[key];
       }
@@ -1184,11 +1256,71 @@ app.post("/api/saved-searches", requireAuth, async (req, res) => {
       name: (req.body.name || "Mano paieška").slice(0, 100),
       filters,
       notify: true,
+      isActive: true,
+      frequency: req.body.frequency || "instant",
       createdAt: now,
       lastCheckedAt: now
     };
+    const existing = await db.collection("savedSearches").findOne({
+      userId: req.currentUser._id,
+      filters
+    });
+    if (existing) return res.json(existing);
     const r = await db.collection("savedSearches").insertOne(doc);
     res.status(201).json({ _id: r.insertedId, ...doc });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.patch("/api/saved-searches/:id", requireAuth, async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: "Neteisingas paieškos identifikatorius" });
+    }
+    const id = oid(req.params.id);
+    const updates = {};
+    if (req.body.name !== undefined) {
+      updates.name = String(req.body.name).trim().slice(0, 100);
+    }
+    if (req.body.notify !== undefined) {
+      updates.notify = Boolean(req.body.notify);
+    }
+    if (req.body.frequency !== undefined) {
+      if (!["instant", "daily", "weekly"].includes(req.body.frequency)) {
+        return res.status(400).json({ error: "Neteisingas pranešimų dažnis" });
+      }
+      updates.frequency = req.body.frequency;
+    }
+    updates.updatedAt = new Date();
+
+    const r = await db.collection("savedSearches").findOneAndUpdate(
+      { _id: id, userId: req.currentUser._id },
+      { $set: updates },
+      { returnDocument: "after" }
+    );
+    if (!r) return res.status(404).json({ error: "Išsaugota paieška nerasta" });
+    res.json(r);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.delete("/api/saved-searches/:id", requireAuth, async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: "Neteisingas paieškos identifikatorius" });
+    }
+    const r = await db.collection("savedSearches").deleteOne({
+      _id: oid(req.params.id),
+      userId: req.currentUser._id
+    });
+    if (!r.deletedCount) return res.status(404).json({ error: "Išsaugota paieška nerasta" });
+    await db.collection("notifications").deleteMany({
+      userId: req.currentUser._id,
+      "data.savedSearchId": oid(req.params.id)
+    });
+    res.json({ ok: true });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
@@ -1206,6 +1338,22 @@ app.patch("/api/notifications/:id/read", requireAuth, async (req, res) => {
       { _id: id, userId: req.currentUser._id },
       { $set: { isRead: true } }
     );
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.delete("/api/notifications/:id", requireAuth, async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: "Neteisingas pranešimo identifikatorius" });
+    }
+    const r = await db.collection("notifications").deleteOne({
+      _id: oid(req.params.id),
+      userId: req.currentUser._id
+    });
+    if (!r.deletedCount) return res.status(404).json({ error: "Pranešimas nerastas" });
     res.json({ ok: true });
   } catch (e) {
     res.status(400).json({ error: e.message });
