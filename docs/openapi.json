@@ -200,6 +200,9 @@
         "type": "object",
         "properties": {
           "_id": { "type": "string" },
+          "type": { "type": "string", "enum": ["direct"] },
+          "participantKey": { "type": "string" },
+          "participants": { "type": "array", "items": { "type": "string" } },
           "listingId": { "type": "string" },
           "buyerId": { "type": "string" },
           "sellerId": { "type": "string" },
@@ -417,6 +420,36 @@
           "200": {
             "description": "Vartotojas be slaptažodžio hešo",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } }
+          },
+          "401": { "description": "Neprisijungta" }
+        }
+      }
+    },
+    "/api/users/search": {
+      "get": {
+        "summary": "Ieškoti naudotojų, su kuriais galima pradėti pokalbį",
+        "parameters": [
+          { "name": "q", "in": "query", "required": true, "schema": { "type": "string", "minLength": 2, "maxLength": 100 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rasti vieši naudotojų duomenys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "_id": { "type": "string" },
+                      "firstName": { "type": "string" },
+                      "lastName": { "type": "string" },
+                      "city": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": { "description": "Neprisijungta" }
         }
@@ -659,7 +692,7 @@
         "summary": "Gauti savo pokalbius",
         "responses": {
           "200": {
-            "description": "Pokalbiai su skelbimų informacija",
+            "description": "Skelbimų pokalbiai ir tiesioginiai naudotojų pokalbiai",
             "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Conversation" } } } }
           },
           "401": { "description": "Neprisijungta" }
@@ -677,6 +710,41 @@
           "401": { "description": "Neprisijungta" },
           "403": { "description": "Vartotojas nėra pokalbio dalyvis" },
           "404": { "description": "Pokalbis nerastas" }
+        }
+      },
+      "post": {
+        "summary": "Siųsti žinutę pokalbio dalyviui",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MessageRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Žinutė išsiųsta", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Message" } } } },
+          "400": { "description": "Netinkama žinutė" },
+          "401": { "description": "Neprisijungta" },
+          "403": { "description": "Vartotojas nėra pokalbio dalyvis" },
+          "404": { "description": "Pokalbis nerastas" }
+        }
+      }
+    },
+    "/api/users/{id}/messages": {
+      "post": {
+        "summary": "Pradėti arba tęsti tiesioginį pokalbį su naudotoju",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MessageRequest" } } }
+        },
+        "responses": {
+          "201": { "description": "Žinutė išsiųsta", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ConversationCreated" } } } },
+          "400": { "description": "Netinkama žinutė arba rašoma sau" },
+          "401": { "description": "Neprisijungta" },
+          "404": { "description": "Naudotojas nerastas arba užblokuotas" }
         }
       }
     },

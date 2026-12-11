@@ -200,6 +200,30 @@ function normalizeListingsPayload(raw) {
   return [];
 }
 
+function normalizeConversationsPayload(raw) {
+  if (Array.isArray(raw)) return raw;
+  for (const key of ["conversations", "items", "results", "data"]) {
+    if (Array.isArray(raw?.[key])) return raw[key];
+    if (raw?.[key] && typeof raw[key] === "object") {
+      const nested = normalizeConversationsPayload(raw[key]);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function normalizeMessagesPayload(raw) {
+  if (Array.isArray(raw)) return raw;
+  for (const key of ["messages", "items", "results", "data"]) {
+    if (Array.isArray(raw?.[key])) return raw[key];
+    if (raw?.[key] && typeof raw[key] === "object") {
+      const nested = normalizeMessagesPayload(raw[key]);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 function getFavoriteListingId(fav) {
   const id = fav?.listing?._id || fav?.listing?.id || fav?.listingId;
   return id ? String(id) : "";
@@ -212,6 +236,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(() => !localStorage.getItem("sessionToken"));
   const [authMode, setAuthMode] = useState("login");
   const [showAuth, setShowAuth] = useState(false);
+  const [showAccountMenu, setShowAccountMenu] = useState(false);
   const [authError, setAuthError] = useState("");
   const [authForm, setAuthForm] = useState({
     firstName: "", lastName: "", email: "", password: "", phone: "", city: ""
@@ -219,6 +244,7 @@ export default function App() {
   const [actionError, setActionError] = useState("");
 
   const [filters, setFilters] = useState(INITIAL_FILTERS);
+  const [showSortOptions, setShowSortOptions] = useState(false);
   const [listingsData, setListingsData] = useState({ items: [], total: 0, page: 1, pages: 1, cache: "" });
   const [favoriteIds, setFavoriteIds] = useState(() => new Set());
   const [togglingFavoriteId, setTogglingFavoriteId] = useState("");
@@ -234,6 +260,9 @@ export default function App() {
   const [loadingListing, setLoadingListing] = useState(false);
   const [phoneShown, setPhoneShown] = useState("");
   const [msgText, setMsgText] = useState("");
+  const [sendingListingMessage, setSendingListingMessage] = useState(false);
+  const [directMessageText, setDirectMessageText] = useState("");
+  const [sendingDirectMessage, setSendingDirectMessage] = useState(false);
   const [showReportForm, setShowReportForm] = useState(false);
   const [reportReason, setReportReason] = useState("wrong_info");
   const [reportDescription, setReportDescription] = useState("");
@@ -278,6 +307,11 @@ export default function App() {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [sendingReply, setSendingReply] = useState(false);
+  const [userSearchQuery, setUserSearchQuery] = useState("");
+  const [userSearchResults, setUserSearchResults] = useState([]);
+  const [userSearchLoading, setUserSearchLoading] = useState(false);
+  const [userSearchError, setUserSearchError] = useState("");
+  const [selectedChatUser, setSelectedChatUser] = useState(null);
   const [reports, setReports] = useState([]);
 
   const isAdmin = Array.isArray(currentUser?.capabilities) && currentUser.capabilities.includes("admin");
@@ -292,11 +326,25 @@ export default function App() {
         ...(options.headers || {})
       }
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok && !data.error) {
-      return { ...data, status: res.status, error: `HTTP klaida (${res.status})` };
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
     }
-    return { ...data, ...(res.ok ? {} : { status: res.status }) };
+
+    if (!res.ok) {
+      const body = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+      return {
+        ...body,
+        status: res.status,
+        error: body.error || `HTTP klaida (${res.status})`
+      };
+    }
+    if (data === null) {
+      return { error: `Netikėtas serverio atsakymas (HTTP ${res.status}).` };
+    }
+    return data;
   };
 
   async function fetchFavoriteIdSet(activeToken = token) {
@@ -621,12 +669,44 @@ export default function App() {
   }
 
   async function loadConversations() {
-    const list = await api("/api/conversations");
-    if (Array.isArray(list)) {
+    try {
+      const response = await api("/api/conversations");
+      if (response.error) throw new Error(response.error);
+      const list = normalizeConversationsPayload(response);
+      if (!list) throw new Error("Netikėtas pokalbių sąrašo atsakymo formatas.");
       setConversations(list);
       return list;
+    } catch (err) {
+      setActionError(err.message || "Nepavyko įkelti pokalbių.");
+      return [];
     }
-    return [];
+  }
+
+  async function handleUserSearch(e) {
+    e.preventDefault();
+    const query = userSearchQuery.trim();
+    if (query.length < 2) {
+      setUserSearchResults([]);
+      setUserSearchError("Įveskite bent 2 simbolius.");
+      return;
+    }
+
+    setUserSearchLoading(true);
+    setUserSearchError("");
+    try {
+      const results = await api(`/api/users/search?q=${encodeURIComponent(query)}`);
+      if (results.error) {
+        setUserSearchError(results.error);
+        setUserSearchResults([]);
+      } else {
+        setUserSearchResults(Array.isArray(results) ? results : []);
+      }
+    } catch (err) {
+      setUserSearchError(err.message || "Nepavyko ieškoti naudotojų.");
+      setUserSearchResults([]);
+    } finally {
+      setUserSearchLoading(false);
+    }
   }
 
   async function openConversation(convId) {
@@ -640,7 +720,13 @@ export default function App() {
         setActionError(msgs.error);
         setConversationMessages([]);
       } else {
-        setConversationMessages(Array.isArray(msgs) ? msgs : []);
+        const messages = normalizeMessagesPayload(msgs);
+        if (!messages) {
+          setActionError("Netikėtas žinučių sąrašo atsakymo formatas.");
+          setConversationMessages([]);
+        } else {
+          setConversationMessages(messages);
+        }
       }
     } catch (err) {
       setActionError(err.message || "Nepavyko įkelti žinučių.");
@@ -674,6 +760,77 @@ export default function App() {
       setActionError(err.message || "Nepavyko išsiųsti žinutės.");
     } finally {
       setSendingReply(false);
+    }
+  }
+
+  async function handleListingMessageSubmit(e, listingId) {
+    e.preventDefault();
+    const text = msgText.trim();
+    if (!text || !listingId) return;
+
+    setSendingListingMessage(true);
+    setActionError("");
+    try {
+      const result = await api(`/api/listings/${listingId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ text })
+      });
+      if (result.error) {
+        setActionError(result.error);
+        return;
+      }
+      if (!result.conversationId) {
+        setActionError("Žinutė išsiųsta, bet pokalbio identifikatorius negautas.");
+        return;
+      }
+
+      setMsgText("");
+      const list = await loadConversations();
+      const conversationId = String(result.conversationId);
+      if (!list.some((conversation) => String(conversation._id) === conversationId)) {
+        setActiveConversationId(conversationId);
+        setTab("messages");
+        setActionError("Žinutė išsiųsta, tačiau pokalbio nepavyko rasti sąraše. Atnaujinkite pokalbius.");
+        return;
+      }
+
+      await openConversation(conversationId);
+      setTab("messages");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      setActionError(err.message || "Nepavyko išsiųsti žinutės pardavėjui.");
+    } finally {
+      setSendingListingMessage(false);
+    }
+  }
+
+  async function handleDirectMessageSubmit(e, recipientId) {
+    e.preventDefault();
+    const text = directMessageText.trim();
+    if (!text || !recipientId) return;
+
+    setSendingDirectMessage(true);
+    setActionError("");
+    try {
+      const result = await api(`/api/users/${recipientId}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ text })
+      });
+      if (result.error) {
+        setActionError(result.error);
+        return;
+      }
+
+      setDirectMessageText("");
+      setSelectedChatUser(null);
+      await loadConversations();
+      await openConversation(result.conversationId);
+      setTab("messages");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      setActionError(err.message || "Nepavyko išsiųsti žinutės.");
+    } finally {
+      setSendingDirectMessage(false);
     }
   }
 
@@ -776,6 +933,9 @@ export default function App() {
     if (token && currentUser) {
       loadNotifications(token);
       loadSavedSearches(token);
+      loadConversations();
+    } else {
+      setConversations([]);
     }
   }, [token, currentUser?._id]);
 
@@ -828,6 +988,38 @@ export default function App() {
       loadUserProfile(profileUserId);
     }
   }, [tab, token, currentUser?._id]);
+
+  useEffect(() => {
+    if (tab !== "messages" || !token) return undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await api("/api/conversations");
+        if (response.error) {
+          setActionError(response.error);
+          return;
+        }
+        const list = normalizeConversationsPayload(response);
+        if (!list) {
+          setActionError("Netikėtas pokalbių sąrašo atsakymo formatas.");
+          return;
+        }
+        setConversations(list);
+
+        if (activeConversationId) {
+          const responseMessages = await api(`/api/conversations/${activeConversationId}/messages`);
+          if (responseMessages.error) setActionError(responseMessages.error);
+          else {
+            const messages = normalizeMessagesPayload(responseMessages);
+            if (messages) setConversationMessages(messages);
+            else setActionError("Netikėtas žinučių sąrašo atsakymo formatas.");
+          }
+        }
+      } catch (err) {
+        setActionError(err.message || "Nepavyko atnaujinti pokalbio.");
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [tab, token, activeConversationId]);
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
@@ -1395,6 +1587,31 @@ export default function App() {
               </div>
             </div>
 
+            {currentUser && !isOwnProfile && (
+              <form
+                className="card"
+                style={{ background: "#f8fafc", marginTop: 16 }}
+                onSubmit={(e) => handleDirectMessageSubmit(e, pUser._id)}
+              >
+                <h3 style={{ marginTop: 0 }}>Parašyti žinutę naudotojui</h3>
+                <textarea
+                  style={{ width: "100%" }}
+                  rows="3"
+                  maxLength="4000"
+                  placeholder={`Žinutė naudotojui ${fullName}...`}
+                  value={directMessageText}
+                  onChange={(e) => setDirectMessageText(e.target.value)}
+                  disabled={sendingDirectMessage}
+                  required
+                />
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button type="submit" disabled={sendingDirectMessage || !directMessageText.trim()}>
+                    {sendingDirectMessage ? "Siunčiama…" : "Siųsti žinutę"}
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="card" style={{ background: "#f8fafc", marginTop: 16 }}>
               <h3 style={{ marginTop: 0 }}>
                 Atsiliepimai ({pUser.ratingCount ?? pReviews.length})
@@ -1882,10 +2099,89 @@ export default function App() {
   function renderMessagesTab() {
     const activeConv = conversations.find((c) => String(c._id) === String(activeConversationId)) || null;
     const myId = currentUser?._id ? String(currentUser._id) : "";
+    const activeOtherParty = activeConv
+      ? String(activeConv.buyer?._id) === myId ? activeConv.seller : activeConv.buyer
+      : null;
+    const activeOtherName = activeOtherParty
+      ? `${activeOtherParty.firstName || ""} ${activeOtherParty.lastName || ""}`.trim()
+      : "";
 
     return (
       <div className="card">
-        <h2>Mano pokalbiai</h2>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <h2 style={{ margin: 0 }}>Mano pokalbiai</h2>
+          <button type="button" className="secondary" onClick={async () => {
+            const list = await loadConversations();
+            if (activeConversationId && list.some((conversation) =>
+              String(conversation._id) === String(activeConversationId)
+            )) {
+              await openConversation(activeConversationId);
+            }
+          }}>Atnaujinti</button>
+        </div>
+        <form className="row" onSubmit={handleUserSearch} style={{ marginBottom: 12 }}>
+          <input
+            style={{ flex: "1 1 240px" }}
+            placeholder="Ieškoti naudotojo pagal vardą arba miestą"
+            value={userSearchQuery}
+            onChange={(e) => setUserSearchQuery(e.target.value)}
+            minLength={2}
+          />
+          <button type="submit" disabled={userSearchLoading || userSearchQuery.trim().length < 2}>
+            {userSearchLoading ? "Ieškoma…" : "Naujas pokalbis"}
+          </button>
+        </form>
+        {userSearchError && <p className="form-error" role="alert">{userSearchError}</p>}
+        {!userSearchLoading && userSearchQuery.trim().length >= 2 && userSearchResults.length === 0 && !userSearchError && (
+          <p className="muted">Naudotojų nerasta.</p>
+        )}
+        {userSearchResults.length > 0 && (
+          <div className="row" style={{ marginBottom: 12 }}>
+            {userSearchResults.map((user) => (
+              <button
+                type="button"
+                key={user._id}
+                className={String(selectedChatUser?._id) === String(user._id) ? "" : "secondary"}
+                onClick={() => {
+                  setSelectedChatUser(user);
+                  setDirectMessageText("");
+                }}
+              >
+                {[user.firstName, user.lastName].filter(Boolean).join(" ") || "Naudotojas"}
+                {user.city ? ` · ${user.city}` : ""}
+              </button>
+            ))}
+          </div>
+        )}
+        {selectedChatUser && (
+          <form
+            className="card"
+            style={{ background: "#f8fafc" }}
+            onSubmit={(e) => handleDirectMessageSubmit(e, selectedChatUser._id)}
+          >
+            <h3 style={{ marginTop: 0 }}>
+              Žinutė: {[selectedChatUser.firstName, selectedChatUser.lastName].filter(Boolean).join(" ") || "Naudotojas"}
+            </h3>
+            <textarea
+              style={{ width: "100%" }}
+              rows="3"
+              maxLength="4000"
+              placeholder="Parašykite žinutę..."
+              value={directMessageText}
+              onChange={(e) => setDirectMessageText(e.target.value)}
+              disabled={sendingDirectMessage}
+              required
+            />
+            <div className="row" style={{ marginTop: 8 }}>
+              <button type="submit" disabled={sendingDirectMessage || !directMessageText.trim()}>
+                {sendingDirectMessage ? "Siunčiama…" : "Siųsti"}
+              </button>
+              <button type="button" className="secondary" onClick={() => setSelectedChatUser(null)}>
+                Atšaukti
+              </button>
+            </div>
+          </form>
+        )}
         {conversations.length === 0 ? (
           <p className="muted">Pokalbių dar nėra.</p>
         ) : (
@@ -1910,8 +2206,8 @@ export default function App() {
                       border: isSelected ? "1px solid #6366f1" : undefined
                     }}
                   >
-                    <strong>{c.listing?.title || "Skelbimas"}</strong>
-                    {otherLabel && (
+                    <strong>{c.listing?.title || otherLabel || "Tiesioginis pokalbis"}</strong>
+                    {c.listing && otherLabel && (
                       <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                         Pašnekovas: {otherLabel}
                       </div>
@@ -1944,7 +2240,7 @@ export default function App() {
                 <>
                   <div className="row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
                     <div>
-                      <h3 style={{ margin: 0 }}>{activeConv.listing?.title || "Pokalbis"}</h3>
+                      <h3 style={{ margin: 0 }}>{activeConv.listing?.title || activeOtherName || "Tiesioginis pokalbis"}</h3>
                       {hasValue(activeConv.listing?.price) && (
                         <span className="muted" style={{ fontSize: 13 }}>{activeConv.listing.price} €</span>
                       )}
@@ -2387,35 +2683,87 @@ export default function App() {
 
   return (
     <div>
-      <header>
+      <header className="site-header">
         <h1>Autoportalas</h1>
-        <nav>
+        <nav className="site-nav">
           <button className={tab === "browse" ? "" : "secondary"} onClick={() => { setSelected(null); setDetailError(""); setTab("browse"); }}>Skelbimai</button>
-          {currentUser && (
-            <>
-              <button className={tab === "create" ? "" : "secondary"} onClick={() => setTab("create")}>+ Įdėti skelbimą</button>
-              <button className={tab === "myListings" ? "" : "secondary"} onClick={() => { setTab("myListings"); loadMyListings(token); }}>Mano skelbimai</button>
-              <button className={tab === "favorites" ? "" : "secondary"} onClick={() => setTab("favorites")}>Mėgstamiausi</button>
-              <button className={tab === "messages" ? "" : "secondary"} onClick={() => setTab("messages")}>Žinutės</button>
-            </>
-          )}
           <button className={tab === "analytics" ? "" : "secondary"} onClick={() => setTab("analytics")}>Analitika</button>
           {isAdmin && (
             <button className={tab === "admin" ? "" : "secondary"} onClick={() => setTab("admin")}>Admin skundai</button>
           )}
         </nav>
-        <div className="row">
+        <div className="site-header__actions">
           {currentUser ? (
             <>
               <button
-                type="button"
-                className={tab === "profile" && String(profileUserId) === String(currentUser._id) ? "" : "secondary"}
-                onClick={() => openUserProfile(currentUser._id)}
+                className={tab === "create" ? "" : "secondary"}
+                onClick={() => setTab("create")}
               >
-                Mano profilis ({currentUser.firstName} {currentUser.lastName})
+                + Įdėti skelbimą
               </button>
-              <button className="secondary" onClick={downloadArchive}>Mano archyvas</button>
-              <button className="secondary" onClick={handleLogout}>Atsijungti</button>
+              <button
+                type="button"
+                className={`header-icon${tab === "favorites" ? " header-icon--active" : ""}`}
+                aria-label="Mėgstamiausi"
+                title="Mėgstamiausi"
+                onClick={() => setTab("favorites")}
+              >
+                ♡
+              </button>
+              <button
+                type="button"
+                className={`header-icon${tab === "messages" ? " header-icon--active" : ""}`}
+                aria-label={`Žinutės, ${conversations.length} pokalbių`}
+                title="Žinutės"
+                onClick={() => setTab("messages")}
+              >
+                ✉
+                {conversations.length > 0 && (
+                  <span className="header-icon__count">{conversations.length}</span>
+                )}
+              </button>
+              <div
+                className="account-menu"
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget)) setShowAccountMenu(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setShowAccountMenu(false);
+                }}
+              >
+                <button
+                  type="button"
+                  className="secondary account-menu__toggle"
+                  aria-haspopup="menu"
+                  aria-expanded={showAccountMenu}
+                  onClick={() => setShowAccountMenu((open) => !open)}
+                >
+                  {currentUser.firstName} {currentUser.lastName ? `${currentUser.lastName.charAt(0)}.` : ""}
+                  <span aria-hidden="true">▾</span>
+                </button>
+                {showAccountMenu && (
+                  <div className="account-menu__items" role="menu">
+                    <button type="button" role="menuitem" onClick={() => {
+                      setShowAccountMenu(false);
+                      openUserProfile(currentUser._id);
+                    }}>Mano profilis</button>
+                    <button type="button" role="menuitem" onClick={() => {
+                      setShowAccountMenu(false);
+                      setTab("myListings");
+                      loadMyListings(token);
+                    }}>Mano skelbimai</button>
+                    <button type="button" role="menuitem" onClick={() => {
+                      setShowAccountMenu(false);
+                      downloadArchive();
+                    }}>Mano archyvas</button>
+                    <div className="account-menu__divider" role="separator" />
+                    <button type="button" role="menuitem" onClick={() => {
+                      setShowAccountMenu(false);
+                      handleLogout();
+                    }}>Atsijungti</button>
+                  </div>
+                )}
+              </div>
             </>
           ) : (
             <>
@@ -2688,29 +3036,54 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="sort-bar" role="group" aria-label="Rikiavimo pasirinkimas">
-                <span className="sort-bar__title">Rikiavimas:</span>
-                <div className="sort-pills">
-                  {SORT_PRESETS.map((preset) => {
-                    const active = filters.sort === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`sort-pill ${active ? "sort-pill--active" : "secondary"}`}
-                        aria-pressed={active}
-                        onClick={() =>
-                          setFilters((prev) => ({
-                            ...prev,
-                            sort: preset.id,
-                            page: 1
-                          }))
-                        }
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
+              <div className="sort-bar">
+                <div
+                  className="sort-menu"
+                  onBlur={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget)) setShowSortOptions(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setShowSortOptions(false);
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="secondary sort-menu__toggle"
+                    aria-label={`Rikiavimas: ${SORT_PRESETS.find((preset) => preset.id === filters.sort)?.label || "Naujausi skelbimai"}`}
+                    aria-haspopup="menu"
+                    aria-expanded={showSortOptions}
+                    onClick={() => setShowSortOptions((open) => !open)}
+                  >
+                    <span className="sort-menu__icon" aria-hidden="true">⇅</span>
+                    <span>Rikiavimas</span>
+                    <span className="sort-menu__current">
+                      {SORT_PRESETS.find((preset) => preset.id === filters.sort)?.label || "Naujausi skelbimai"}
+                    </span>
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                  {showSortOptions && (
+                    <div className="sort-menu__options" role="menu" aria-label="Rikiuoti skelbimus">
+                      {SORT_PRESETS.map((preset) => {
+                        const active = filters.sort === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={`sort-menu__option${active ? " sort-menu__option--active" : ""}`}
+                            onClick={() => {
+                              setFilters((prev) => ({ ...prev, sort: preset.id, page: 1 }));
+                              setShowSortOptions(false);
+                            }}
+                          >
+                            {preset.label}
+                            {active && <span aria-hidden="true">✓</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2985,21 +3358,19 @@ export default function App() {
             {currentUser && String(currentUser._id) !== String(selectedListing.sellerId) ? (
               <div style={{ marginTop: 12 }}>
                 <h4>Parašyti pardavėjui ({selectedSeller?.firstName})</h4>
-                <div className="row">
-                  <input style={{ flex: 1 }} placeholder="Jūsų žinutė..." value={msgText} onChange={(e) => setMsgText(e.target.value)} />
-                  <button onClick={async () => {
-                    if (!msgText) return;
-                    const r = await api(`/api/listings/${selectedListing._id}/messages`, {
-                      method: "POST",
-                      body: JSON.stringify({ text: msgText })
-                    });
-                    if (r.error) { setActionError(r.error); return; }
-                    setActionError("");
-                    setMsgText("");
-                    if (r.conversationId) setActiveConversationId(String(r.conversationId));
-                    alert("Žinutė išsiųsta!");
-                  }}>Siųsti</button>
-                </div>
+                <form className="row" onSubmit={(e) => handleListingMessageSubmit(e, selectedListing._id)}>
+                  <input
+                    style={{ flex: 1 }}
+                    placeholder="Jūsų žinutė..."
+                    value={msgText}
+                    onChange={(e) => setMsgText(e.target.value)}
+                    disabled={sendingListingMessage}
+                    required
+                  />
+                  <button type="submit" disabled={sendingListingMessage || !msgText.trim()}>
+                    {sendingListingMessage ? "Siunčiama…" : "Siųsti"}
+                  </button>
+                </form>
               </div>
             ) : !currentUser ? (
               <p className="muted">

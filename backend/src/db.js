@@ -12,9 +12,66 @@ export const elastic = new ElasticClient({ node: ELASTIC_URL });
 
 export let db;
 
+const CONVERSATION_VALIDATOR = {
+  $jsonSchema: {
+    bsonType: "object",
+    required: ["buyerId", "sellerId", "createdAt", "lastMessageAt"],
+    properties: {
+      type: { enum: ["direct"] },
+      participantKey: { bsonType: "string" },
+      participants: { bsonType: "array", items: { bsonType: "objectId" } },
+      listingId: { bsonType: "objectId" },
+      buyerId: { bsonType: "objectId" },
+      sellerId: { bsonType: "objectId" },
+      createdAt: { bsonType: "date" },
+      lastMessageAt: { bsonType: "date" },
+      lastMessageText: { bsonType: "string", maxLength: 100 },
+      lastSenderId: { bsonType: "objectId" }
+    }
+  }
+};
+
+async function ensureConversationStorage() {
+  const collection = db.collection("conversations");
+  const exists = await db.listCollections({ name: "conversations" }, { nameOnly: true }).hasNext();
+  if (exists) {
+    await db.command({
+      collMod: "conversations",
+      validator: CONVERSATION_VALIDATOR,
+      validationLevel: "strict",
+      validationAction: "error"
+    });
+  } else {
+    await db.createCollection("conversations", { validator: CONVERSATION_VALIDATOR });
+  }
+
+  const indexes = await collection.indexes();
+  const listingIndex = indexes.find((index) => index.name === "conv_listing_buyer_unique");
+  if (listingIndex && listingIndex.partialFilterExpression?.listingId?.$type !== "objectId") {
+    await collection.dropIndex("conv_listing_buyer_unique");
+  }
+  await collection.createIndex(
+    { listingId: 1, buyerId: 1 },
+    {
+      unique: true,
+      name: "conv_listing_buyer_unique",
+      partialFilterExpression: { listingId: { $type: "objectId" } }
+    }
+  );
+  await collection.createIndex(
+    { participantKey: 1 },
+    {
+      unique: true,
+      name: "conv_direct_participants_unique",
+      partialFilterExpression: { type: "direct" }
+    }
+  );
+}
+
 export async function initConnections() {
   await mongoClient.connect();
   db = mongoClient.db("autoportalas");
+  await ensureConversationStorage();
 
   redis.on("error", (err) => console.error("Redis klaida:", err));
   if (!redis.isOpen) await redis.connect();

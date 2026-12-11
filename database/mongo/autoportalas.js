@@ -178,8 +178,11 @@ db.createCollection("favorites", {
 // ---- conversations + messages (FR6) -----------------------------------
 db.createCollection("conversations", {
   validator: { $jsonSchema: {
-    bsonType: "object", required: ["listingId", "buyerId", "sellerId", "createdAt", "lastMessageAt"],
+    bsonType: "object", required: ["buyerId", "sellerId", "createdAt", "lastMessageAt"],
     properties: {
+      type: { enum: ["direct"] }, // jei nurodytas, tai tiesioginis naudotojų pokalbis
+      participantKey: { bsonType: "string" }, // unikalus tiesioginio pokalbio dalyvių raktas
+      participants: { bsonType: "array", items: { bsonType: "objectId" } }, // tiesioginio pokalbio dalyviai
       listingId: { bsonType: "objectId" }, // skelbimo ID
       buyerId: { bsonType: "objectId" }, // pirkėjo ID
       sellerId: { bsonType: "objectId" }, // pardavėjo ID
@@ -326,7 +329,26 @@ db.favorites.createIndex({ userId: 1, createdAt: -1 }, { name: "favorites_by_use
 db.favorites.createIndex({ listingId: 1 }, { name: "favorites_by_listing" });
 
 // conversations / messages – FR6
-db.conversations.createIndex({ listingId: 1, buyerId: 1 }, { unique: true, name: "conv_listing_buyer_unique" });
+const conversationIndexes = db.conversations.getIndexes();
+if (conversationIndexes.some((index) => index.name === "conv_listing_buyer_unique")) {
+  db.conversations.dropIndex("conv_listing_buyer_unique");
+}
+db.conversations.createIndex(
+  { listingId: 1, buyerId: 1 },
+  {
+    unique: true,
+    name: "conv_listing_buyer_unique",
+    partialFilterExpression: { listingId: { $type: "objectId" } }
+  }
+);
+db.conversations.createIndex(
+  { participantKey: 1 },
+  {
+    unique: true,
+    name: "conv_direct_participants_unique",
+    partialFilterExpression: { type: "direct" }
+  }
+);
 db.conversations.createIndex({ buyerId: 1, lastMessageAt: -1 }, { name: "conv_buyer" });
 db.conversations.createIndex({ sellerId: 1, lastMessageAt: -1 }, { name: "conv_seller" });
 db.messages.createIndex({ conversationId: 1, createdAt: 1 }, { name: "messages_by_conv" });

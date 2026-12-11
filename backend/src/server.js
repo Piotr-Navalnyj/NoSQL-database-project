@@ -50,6 +50,13 @@ function hasCapability(user, cap) {
   return user.role === cap;
 }
 
+function isConversationParticipant(conversation, userId) {
+  const expectedId = String(userId);
+  return String(conversation.buyerId || "") === expectedId
+    || String(conversation.sellerId || "") === expectedId
+    || (conversation.participants || []).some((participantId) => String(participantId) === expectedId);
+}
+
 function parseValidRating(rawRating) {
   const num = Number(rawRating);
   if (!Number.isInteger(num) || num < 1 || num > 5) {
@@ -329,6 +336,30 @@ app.get("/api/health", async (_req, res) => {
 app.get("/api/auth/me", requireAuth, (req, res) => {
   const { passwordHash, ...safeUser } = req.currentUser;
   res.json(safeUser);
+});
+
+app.get("/api/users/search", requireAuth, async (req, res) => {
+  const query = String(req.query.q || "").trim().slice(0, 100);
+  if (query.length < 2) return res.json([]);
+
+  const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const expression = new RegExp(escapedQuery, "i");
+  const users = await db.collection("users")
+    .find({
+      _id: { $ne: req.currentUser._id },
+      status: { $ne: "blocked" },
+      $or: [
+        { firstName: expression },
+        { lastName: expression },
+        { city: expression }
+      ]
+    }, {
+      projection: { _id: 1, firstName: 1, lastName: 1, city: 1 }
+    })
+    .sort({ firstName: 1, lastName: 1 })
+    .limit(10)
+    .toArray();
+  res.json(users);
 });
 
 app.get("/api/users", requireAuth, requireAdmin, async (_req, res) => {
@@ -1055,33 +1086,37 @@ app.delete("/api/favorites/:listingId", requireAuth, async (req, res) => {
 });
 
 app.get("/api/conversations", requireAuth, async (req, res) => {
-  const uid = req.currentUser._id;
-  const list = await db.collection("conversations").aggregate([
-    { $match: { $or: [{ buyerId: uid }, { sellerId: uid }] } },
-    { $sort: { lastMessageAt: -1 } },
-    { $lookup: { from: "listings", localField: "listingId", foreignField: "_id", as: "listing" } },
-    { $unwind: "$listing" },
-    { $lookup: { from: "users", localField: "buyerId", foreignField: "_id", as: "buyerDoc" } },
-    { $unwind: { path: "$buyerDoc", preserveNullAndEmptyArrays: true } },
-    { $lookup: { from: "users", localField: "sellerId", foreignField: "_id", as: "sellerDoc" } },
-    { $unwind: { path: "$sellerDoc", preserveNullAndEmptyArrays: true } },
-    {
-      $addFields: {
-        buyer: {
-          _id: "$buyerDoc._id",
-          firstName: "$buyerDoc.firstName",
-          lastName: "$buyerDoc.lastName"
-        },
-        seller: {
-          _id: "$sellerDoc._id",
-          firstName: "$sellerDoc.firstName",
-          lastName: "$sellerDoc.lastName"
+  try {
+    const uid = req.currentUser._id;
+    const list = await db.collection("conversations").aggregate([
+      { $match: { $or: [{ buyerId: uid }, { sellerId: uid }, { participants: uid }] } },
+      { $sort: { lastMessageAt: -1 } },
+      { $lookup: { from: "listings", localField: "listingId", foreignField: "_id", as: "listing" } },
+      { $unwind: { path: "$listing", preserveNullAndEmptyArrays: true } },
+      { $lookup: { from: "users", localField: "buyerId", foreignField: "_id", as: "buyerDoc" } },
+      { $unwind: { path: "$buyerDoc", preserveNullAndEmptyArrays: true } },
+      { $lookup: { from: "users", localField: "sellerId", foreignField: "_id", as: "sellerDoc" } },
+      { $unwind: { path: "$sellerDoc", preserveNullAndEmptyArrays: true } },
+      {
+        $addFields: {
+          buyer: {
+            _id: "$buyerDoc._id",
+            firstName: "$buyerDoc.firstName",
+            lastName: "$buyerDoc.lastName"
+          },
+          seller: {
+            _id: "$sellerDoc._id",
+            firstName: "$sellerDoc.firstName",
+            lastName: "$sellerDoc.lastName"
+          }
         }
-      }
-    },
-    { $project: { buyerDoc: 0, sellerDoc: 0 } }
-  ]).toArray();
-  res.json(list);
+      },
+      { $project: { buyerDoc: 0, sellerDoc: 0 } }
+    ]).toArray();
+    res.json(list);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
 });
 
 app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
@@ -1090,7 +1125,7 @@ app.get("/api/conversations/:id/messages", requireAuth, async (req, res) => {
     const conv = await db.collection("conversations").findOne({ _id: convId });
     if (!conv) return res.status(404).json({ error: "Pokalbis nerastas" });
     const uid = req.currentUser._id;
-    if (!conv.buyerId.equals(uid) && !conv.sellerId.equals(uid)) {
+    if (!isConversationParticipant(conv, uid)) {
       return res.status(403).json({ error: "Neturite prieigos prie šio pokalbio" });
     }
 
@@ -1110,7 +1145,7 @@ app.post("/api/conversations/:id/messages", requireAuth, async (req, res) => {
 
     const conv = await db.collection("conversations").findOne({ _id: convId });
     if (!conv) return res.status(404).json({ error: "Pokalbis nerastas" });
-    if (!conv.buyerId.equals(uid) && !conv.sellerId.equals(uid)) {
+    if (!isConversationParticipant(conv, uid)) {
       return res.status(403).json({ error: "Neturite prieigos prie šio pokalbio" });
     }
 
@@ -1127,11 +1162,13 @@ app.post("/api/conversations/:id/messages", requireAuth, async (req, res) => {
       { $set: { lastMessageAt: now, lastMessageText: text.slice(0, 100), lastSenderId: uid } }
     );
 
-    const listing = await db.collection("listings").findOne({ _id: conv.listingId });
+    const listing = conv.listingId
+      ? await db.collection("listings").findOne({ _id: conv.listingId })
+      : null;
     await db.collection("events").insertOne({
       eventType: "message_sent",
-      listingId: conv.listingId,
-      sellerId: conv.sellerId,
+      ...(conv.listingId ? { listingId: conv.listingId } : {}),
+      ...(conv.sellerId ? { sellerId: conv.sellerId } : {}),
       userId: uid,
       ...(listing?.make ? { make: listing.make } : {}),
       ...(listing?.model ? { model: listing.model } : {}),
@@ -1139,6 +1176,76 @@ app.post("/api/conversations/:id/messages", requireAuth, async (req, res) => {
     });
 
     res.status(201).json({ _id: r.insertedId, ...msgDoc });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post("/api/users/:id/messages", requireAuth, async (req, res) => {
+  try {
+    if (!ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ error: "Neteisingas naudotojo identifikatorius" });
+    }
+    const recipientId = oid(req.params.id);
+    const senderId = req.currentUser._id;
+    if (recipientId.equals(senderId)) {
+      return res.status(400).json({ error: "Negalite rašyti žinutės sau" });
+    }
+
+    const text = String(req.body.text || "").trim();
+    if (!text) return res.status(400).json({ error: "Žinutės tekstas negali būti tuščias" });
+    if (text.length > 4000) return res.status(400).json({ error: "Žinutė negali viršyti 4000 simbolių" });
+
+    const recipient = await db.collection("users").findOne(
+      { _id: recipientId, status: { $ne: "blocked" } },
+      { projection: { _id: 1 } }
+    );
+    if (!recipient) return res.status(404).json({ error: "Naudotojas nerastas arba užblokuotas" });
+
+    const participants = [senderId, recipientId].sort((a, b) => a.toString().localeCompare(b.toString()));
+    const participantKey = participants.map((participantId) => participantId.toString()).join(":");
+    let conversation = await db.collection("conversations").findOne({ type: "direct", participantKey });
+
+    if (!conversation) {
+      const now = new Date();
+      const doc = {
+        type: "direct",
+        participantKey,
+        participants,
+        buyerId: senderId,
+        sellerId: recipientId,
+        createdAt: now,
+        lastMessageAt: now
+      };
+      try {
+        const inserted = await db.collection("conversations").insertOne(doc);
+        conversation = { _id: inserted.insertedId, ...doc };
+      } catch (e) {
+        if (e.code !== 11000) throw e;
+        conversation = await db.collection("conversations").findOne({ type: "direct", participantKey });
+        if (!conversation) throw e;
+      }
+    }
+
+    const now = new Date();
+    const message = {
+      conversationId: conversation._id,
+      senderId,
+      text,
+      createdAt: now
+    };
+    await db.collection("messages").insertOne(message);
+    await db.collection("conversations").updateOne(
+      { _id: conversation._id },
+      { $set: { lastMessageAt: now, lastMessageText: text.slice(0, 100), lastSenderId: senderId } }
+    );
+    await db.collection("events").insertOne({
+      eventType: "message_sent",
+      userId: senderId,
+      createdAt: now
+    });
+
+    res.status(201).json({ conversationId: conversation._id });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
