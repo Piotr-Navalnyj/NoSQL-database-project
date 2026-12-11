@@ -76,6 +76,12 @@ const EVENT_TYPE_LABELS = {
   search_filter: "Paieškos filtrai"
 };
 
+const UNIT_LABELS = {
+  day: "Diena",
+  week: "Savaitė",
+  month: "Mėnuo"
+};
+
 const REPORT_REASON_LABELS = {
   scam: "Sukčiavimas / apgaulė",
   fake_photos: "Netikros ar svetimos nuotraukos",
@@ -227,6 +233,224 @@ function normalizeMessagesPayload(raw) {
 function getFavoriteListingId(fav) {
   const id = fav?.listing?._id || fav?.listing?.id || fav?.listingId;
   return id ? String(id) : "";
+}
+
+function mergeSeriesByPeriod(primaryList, secondaryList, primaryKey, secondaryKey) {
+  const map = new Map();
+  for (const item of primaryList || []) {
+    const period = String(item._id || item.period || "");
+    if (!period) continue;
+    const prev = map.get(period) || { period, [primaryKey]: 0, [secondaryKey]: 0 };
+    prev[primaryKey] += Number(item[primaryKey] ?? 0);
+    map.set(period, prev);
+  }
+  for (const item of secondaryList || []) {
+    const period = String(item._id || item.period || "");
+    if (!period) continue;
+    const prev = map.get(period) || { period, [primaryKey]: 0, [secondaryKey]: 0 };
+    prev[secondaryKey] += Number(item[secondaryKey] ?? 0);
+    map.set(period, prev);
+  }
+  return [...map.values()].sort((a, b) => a.period.localeCompare(b.period));
+}
+
+function GroupedBarChart({ title, subtitle, rows, seriesA, seriesB, suffix = "" }) {
+  if (!rows || rows.length === 0) {
+    return (
+      <div className="chart-card">
+        <div className="chart-card__header">
+          <h4 className="chart-card__title">{title}</h4>
+          {subtitle && <p className="chart-card__subtitle">{subtitle}</p>}
+        </div>
+        <p className="muted" style={{ margin: 0 }}>Grafikui nepakanka duomenų pasirinktame intervale.</p>
+      </div>
+    );
+  }
+
+  const maxVal = Math.max(
+    1,
+    ...rows.flatMap((r) => [
+      Number(r[seriesA.key] || 0),
+      seriesB ? Number(r[seriesB.key] || 0) : 0
+    ])
+  );
+
+  const barWidth = 22;
+  const gap = seriesB ? 6 : 0;
+  const groupWidth = seriesB ? barWidth * 2 + gap + 22 : barWidth + 26;
+  const chartHeight = 165;
+  const topPad = 14;
+  const bottomPad = 36;
+  const plotHeight = chartHeight - topPad - bottomPad;
+  const svgWidth = Math.max(320, rows.length * groupWidth + 24);
+
+  return (
+    <div className="chart-card">
+      <div className="chart-card__header">
+        <div>
+          <h4 className="chart-card__title">{title}</h4>
+          {subtitle && <p className="chart-card__subtitle">{subtitle}</p>}
+        </div>
+        <div className="chart-legend">
+          <span className="chart-legend__item">
+            <i className="chart-legend__dot" style={{ background: seriesA.color }} />
+            {seriesA.label}
+          </span>
+          {seriesB && (
+            <span className="chart-legend__item">
+              <i className="chart-legend__dot" style={{ background: seriesB.color }} />
+              {seriesB.label}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="chart-scroll">
+        <svg
+          width={svgWidth}
+          height={chartHeight}
+          viewBox={`0 0 ${svgWidth} ${chartHeight}`}
+          role="img"
+          aria-label={title}
+          className="chart-svg"
+        >
+          {[0, 0.5, 1].map((ratio) => {
+            const y = topPad + plotHeight * (1 - ratio);
+            return (
+              <line
+                key={ratio}
+                x1={8}
+                y1={y}
+                x2={svgWidth - 8}
+                y2={y}
+                stroke="#e2e8f0"
+                strokeDasharray={ratio === 0 ? undefined : "3 3"}
+              />
+            );
+          })}
+
+          {rows.map((row, idx) => {
+            const valA = Number(row[seriesA.key] || 0);
+            const valB = seriesB ? Number(row[seriesB.key] || 0) : 0;
+            const hA = Math.round((valA / maxVal) * plotHeight);
+            const hB = seriesB ? Math.round((valB / maxVal) * plotHeight) : 0;
+            const groupX = 14 + idx * groupWidth;
+            const yA = topPad + plotHeight - hA;
+            const yB = topPad + plotHeight - hB;
+            const labelText = String(row.label || "");
+
+            return (
+              <g key={`${labelText}-${idx}`}>
+                <rect
+                  x={groupX}
+                  y={yA}
+                  width={barWidth}
+                  height={Math.max(hA, valA > 0 ? 2 : 0)}
+                  rx={4}
+                  fill={seriesA.color}
+                >
+                  <title>{`${labelText} — ${seriesA.label}: ${valA}${suffix}`}</title>
+                </rect>
+                {valA > 0 && (
+                  <text
+                    x={groupX + barWidth / 2}
+                    y={Math.max(10, yA - 3)}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fill="#334155"
+                  >
+                    {valA}
+                  </text>
+                )}
+
+                {seriesB && (
+                  <>
+                    <rect
+                      x={groupX + barWidth + gap}
+                      y={yB}
+                      width={barWidth}
+                      height={Math.max(hB, valB > 0 ? 2 : 0)}
+                      rx={4}
+                      fill={seriesB.color}
+                    >
+                      <title>{`${labelText} — ${seriesB.label}: ${valB}${suffix}`}</title>
+                    </rect>
+                    {valB > 0 && (
+                      <text
+                        x={groupX + barWidth + gap + barWidth / 2}
+                        y={Math.max(10, yB - 3)}
+                        textAnchor="middle"
+                        fontSize="10"
+                        fill="#334155"
+                      >
+                        {valB}
+                      </text>
+                    )}
+                  </>
+                )}
+
+                <text
+                  x={groupX + (seriesB ? barWidth + gap / 2 : barWidth / 2)}
+                  y={chartHeight - 12}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fill="#475569"
+                >
+                  {labelText.length > 10 ? `${labelText.slice(0, 9)}…` : labelText}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+function HorizontalBarChart({ title, subtitle, rows, valueKey, color, suffix = "" }) {
+  if (!rows || rows.length === 0) {
+    return (
+      <div className="chart-card">
+        <div className="chart-card__header">
+          <h4 className="chart-card__title">{title}</h4>
+          {subtitle && <p className="chart-card__subtitle">{subtitle}</p>}
+        </div>
+        <p className="muted" style={{ margin: 0 }}>Grafikui nepakanka duomenų.</p>
+      </div>
+    );
+  }
+
+  const maxVal = Math.max(1, ...rows.map((r) => Number(r[valueKey] || 0)));
+
+  return (
+    <div className="chart-card">
+      <div className="chart-card__header">
+        <div>
+          <h4 className="chart-card__title">{title}</h4>
+          {subtitle && <p className="chart-card__subtitle">{subtitle}</p>}
+        </div>
+      </div>
+
+      <div className="hbar-list">
+        {rows.map((row, idx) => {
+          const val = Number(row[valueKey] || 0);
+          const pct = Math.min(100, Math.round((val / maxVal) * 100));
+          return (
+            <div key={`${row.label}-${idx}`} className="hbar-row">
+              <div className="hbar-row__label" title={row.label}>{row.label}</div>
+              <div className="hbar-row__track">
+                <div
+                  className="hbar-row__fill"
+                  style={{ width: `${pct}%`, background: color }}
+                />
+              </div>
+              <div className="hbar-row__val">{val.toLocaleString("lt-LT")}{suffix}</div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export default function App() {
@@ -2325,6 +2549,12 @@ export default function App() {
   function renderAnalytics() {
     const d = analytics || {};
     const rate = d.viewToFavoriteRate || {};
+    const viewsCount = Number(rate.views ?? 0);
+    const favsCount = Number(rate.favoritesAdded ?? 0);
+    const computedRatePct = viewsCount > 0
+      ? Math.round((favsCount / viewsCount) * 10000) / 100
+      : Number(rate.favoriteRatePct ?? 0);
+
     const topMakesList = d.topMakes || [];
     const avgPriceList = d.avgPriceByMake || [];
     const viewsSeries = d.viewsPerPeriod || [];
@@ -2339,6 +2569,33 @@ export default function App() {
     const registrations = userActivity.registrations || [];
     const logins = userActivity.logins || [];
     const actions = userActivity.actions || [];
+
+    const periodActivityRows = mergeSeriesByPeriod(
+      viewsSeries,
+      listingsSeries,
+      "views",
+      "listings"
+    );
+
+    const topMakesChartRows = topMakesList.map((r) => ({
+      label: r._id || r.make || "Nenurodyta",
+      views: Number(r.views ?? 0),
+      phoneClicks: Number(r.phoneClicks ?? 0)
+    }));
+
+    const avgPriceChartRows = avgPriceList.slice(0, 10).map((r) => ({
+      label: r._id || r.make || "Nenurodyta",
+      avgPrice: Number(r.avgPrice ?? 0)
+    }));
+
+    const userActivityChartRows = mergeSeriesByPeriod(
+      registrations,
+      logins,
+      "newUsers",
+      "activeLogins"
+    );
+
+    const unitLabel = UNIT_LABELS[analyticsParams.unit] || analyticsParams.unit;
 
     return (
       <div className="card">
@@ -2383,16 +2640,67 @@ export default function App() {
         {analyticsLoading && <p className="muted" style={{ marginTop: 12 }}>Kraunami analitikos duomenys…</p>}
         {analyticsError && <p className="form-error" role="alert">{analyticsError}</p>}
 
-        <div style={{ marginTop: 16 }}>
-          <h3>Peržiūrų konversija į mėgstamiausius ({analyticsParams.days} d.)</h3>
-          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-            <span className="badge">Peržiūros: {rate.views ?? 0}</span>
-            <span className="badge">Įdėta į mėgstamiausius: {rate.favoritesAdded ?? 0}</span>
-            <span className="badge">Konversija: {rate.favoriteRatePct ?? 0} %</span>
+        <div className="conversion-box">
+          <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <h3 style={{ margin: 0 }}>
+                Susidomėjimo konversija į mėgstamiausius ({analyticsParams.days} d.)
+              </h3>
+              <p className="conversion-box__desc">
+                <strong>Ką tai rodo?</strong> Tai procentinė dalis, kokia dalis skelbimų peržiūrų virto įdėjimu į mėgstamiausius.
+                Skaičiuojama: <code>(Įdėta į mėgstamiausius ÷ Peržiūros) × 100 %</code>.
+                Pavyzdžiui, 25 % reiškia, kad maždaug kas ketvirta peržiūra paskatino naudotoją išsisaugoti automobilį.
+              </p>
+            </div>
+            <div className="conversion-box__stat">
+              {computedRatePct} %
+            </div>
+          </div>
+
+          <div className="row" style={{ flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+            <span className="badge">Skelbimų peržiūros: {viewsCount}</span>
+            <span className="badge">Įdėta į mėgstamiausius: {favsCount}</span>
+            <span className="badge">Konversija: {computedRatePct} %</span>
           </div>
         </div>
 
-        <h3 style={{ marginTop: 20 }}>Populiariausios markės (peržiūros / tel. paspaudimai)</h3>
+        <h3 style={{ marginTop: 22 }}>Grafikai pagal pasirinktus duomenis</h3>
+        <div className="charts-grid">
+          <GroupedBarChart
+            title={`Peržiūros ir nauji skelbimai (${unitLabel}, ${analyticsParams.days} d.)`}
+            subtitle="Palyginama, kiek buvo skelbimų peržiūrų ir kiek sukurta naujų skelbimų."
+            rows={periodActivityRows}
+            seriesA={{ key: "views", label: "Peržiūros", color: "#2563eb" }}
+            seriesB={{ key: "listings", label: "Nauji skelbimai", color: "#0d9488" }}
+          />
+
+          <GroupedBarChart
+            title={`Populiariausios markės (${analyticsParams.days} d.)`}
+            subtitle="Peržiūros ir paspaudimai parodyti telefono numerį pagal markę."
+            rows={topMakesChartRows}
+            seriesA={{ key: "views", label: "Peržiūros", color: "#1d4ed8" }}
+            seriesB={{ key: "phoneClicks", label: "Tel. paspaudimai", color: "#d97706" }}
+          />
+
+          <HorizontalBarChart
+            title="Vidutinė kaina pagal markę (aktyvūs skelbimai)"
+            subtitle="Padeda greitai palyginti markių kainų lygį."
+            rows={avgPriceChartRows}
+            valueKey="avgPrice"
+            color="#3b82f6"
+            suffix=" €"
+          />
+
+          <GroupedBarChart
+            title={`Naudotojų aktyvumas (${unitLabel}, ${analyticsParams.days} d.)`}
+            subtitle="Naujų naudotojų registracijos ir aktyvūs prisijungimai."
+            rows={userActivityChartRows}
+            seriesA={{ key: "newUsers", label: "Nauji naudotojai", color: "#7c3aed" }}
+            seriesB={{ key: "activeLogins", label: "Prisijungimai", color: "#059669" }}
+          />
+        </div>
+
+        <h3 style={{ marginTop: 24 }}>Populiariausios markės (peržiūros / tel. paspaudimai)</h3>
         <table>
           <thead>
             <tr><th>Markė</th><th>Peržiūros</th><th>Tel. paspaudimai</th></tr>
@@ -2430,7 +2738,7 @@ export default function App() {
           </tbody>
         </table>
 
-        <h3 style={{ marginTop: 20 }}>Dinamika pagal laikotarpį ({analyticsParams.unit})</h3>
+        <h3 style={{ marginTop: 20 }}>Dinamika pagal laikotarpį ({unitLabel})</h3>
         <div className="grid">
           <div>
             <h4>Peržiūros</h4>
@@ -2600,7 +2908,7 @@ export default function App() {
           </tbody>
         </table>
 
-        <h3 style={{ marginTop: 20 }}>Naudotojų aktyvumas ({analyticsParams.unit}, {analyticsParams.days} d.)</h3>
+        <h3 style={{ marginTop: 20 }}>Naudotojų aktyvumas ({unitLabel}, {analyticsParams.days} d.)</h3>
         <div className="grid">
           <div>
             <h4>Naujos registracijos</h4>

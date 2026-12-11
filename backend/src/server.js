@@ -107,6 +107,24 @@ async function expireOverdueListings() {
   return overdue.length;
 }
 
+function extractValidatorPropKeys(validator) {
+  const keys = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.$jsonSchema && typeof node.$jsonSchema === "object") {
+      walk(node.$jsonSchema);
+    }
+    if (node.properties && typeof node.properties === "object") {
+      for (const k of Object.keys(node.properties)) keys.add(k);
+    }
+    for (const clause of ["allOf", "anyOf", "oneOf"]) {
+      if (Array.isArray(node[clause])) node[clause].forEach(walk);
+    }
+  };
+  walk(validator);
+  return keys;
+}
+
 async function createSellerReview({ sellerId, authorId, rating, text, listingId = null }) {
   const validRating = parseValidRating(rating);
   if (!validRating) {
@@ -133,20 +151,61 @@ async function createSellerReview({ sellerId, authorId, rating, text, listingId 
     { projection: { firstName: 1, lastName: 1 } }
   );
 
-  const doc = {
+  const cleanText = String(text || "").trim().slice(0, 2000);
+  const resolvedAuthorName = author
+    ? `${author.firstName || ""} ${author.lastName || ""}`.trim()
+    : "";
+
+  const baseDoc = {
     sellerId,
     authorId,
-    authorName: author ? `${author.firstName || ""} ${author.lastName || ""}`.trim() : "",
+    ...(resolvedAuthorName ? { authorName: resolvedAuthorName } : {}),
     ...(listingId ? { listingId } : {}),
     rating: validRating,
-    text: String(text || "").trim().slice(0, 2000),
+    text: cleanText,
     createdAt: new Date()
   };
 
-  await db.collection("reviews").insertOne(doc);
+  let docToInsert = baseDoc;
+  try {
+    const infos = await db.listCollections({ name: "reviews" }).toArray();
+    const validator = infos[0]?.options?.validator;
+    const allowedProps = extractValidatorPropKeys(validator);
+    const hasExplicitProps = allowedProps.size > 0;
+    const jsonSchema = validator?.$jsonSchema;
+    const disallowsAdditional = jsonSchema?.additionalProperties === false;
+
+    if (hasExplicitProps && disallowsAdditional) {
+      const filtered = {};
+      for (const [k, v] of Object.entries(baseDoc)) {
+        if (allowedProps.has(k)) filtered[k] = v;
+      }
+      if (!allowedProps.has("text") && allowedProps.has("comment")) {
+        filtered.comment = cleanText;
+      }
+      if (!allowedProps.has("authorName") && allowedProps.has("authorName") === false && resolvedAuthorName) {
+        // paliekame tik tai, ką leidžia schema
+      }
+      docToInsert = filtered;
+    }
+  } catch {
+    docToInsert = baseDoc;
+  }
+
+  try {
+    await db.collection("reviews").insertOne(docToInsert);
+  } catch (e) {
+    if (e?.errInfo || e?.code === 121) {
+      const err = new Error("Atsiliepimas neatitinka duomenų bazės validacijos taisyklių");
+      err.statusCode = 400;
+      throw err;
+    }
+    throw e;
+  }
+
   const stats = await recalculateSellerRating(sellerId);
   await invalidateCache([cacheKeys.seller(sellerId), "analytics:"]);
-  return { review: doc, ...stats };
+  return { review: docToInsert, ...stats };
 }
 
 async function getReviewsForSeller(sellerId) {
@@ -173,6 +232,9 @@ async function getReviewsForSeller(sellerId) {
               }
             }
           ]
+        },
+        text: {
+          $ifNull: ["$text", { $ifNull: ["$comment", ""] }]
         }
       }
     },
